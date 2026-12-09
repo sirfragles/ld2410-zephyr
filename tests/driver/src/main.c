@@ -30,6 +30,7 @@ static bool fake_report_first; /* send a report frame right before each ACK */
 static bool fake_cut_report;   /* send a truncated report right before each ACK */
 static int fake_ignore;        /* number of commands to leave unanswered */
 static bool fake_stale_ack;    /* answer with an ACK for another command first */
+static int fake_end_mode;      /* how "end configuration" is answered, see fake_end() */
 static int cmds_seen;
 
 static const uint8_t basic_frame[] = {
@@ -76,6 +77,34 @@ static void fake_ack(uint16_t cmd, const uint8_t *data, size_t len)
 	uart_emul_put_rx_data(uart, f, n);
 }
 
+/* Ways the real sensor was seen to answer "end configuration" */
+enum { END_NORMAL, END_MERGED, END_NO_ACK, END_FAILURE_STATUS };
+
+static bool fake_end(void)
+{
+	/* ACK whose last byte is merged with the first byte of a report */
+	static const uint8_t merged[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xFE, 0x01,
+					 0x00, 0x00, 0x04, 0x03, 0x02, 0xF5};
+	static const uint8_t refused[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xFE, 0x01,
+					  0x01, 0x00, 0x04, 0x03, 0x02, 0x01};
+
+	switch (fake_end_mode) {
+	case END_MERGED:
+		uart_emul_put_rx_data(uart, merged, sizeof(merged));
+		uart_emul_put_rx_data(uart, &basic_frame[1], sizeof(basic_frame) - 1);
+		return true;
+	case END_NO_ACK:
+		uart_emul_put_rx_data(uart, basic_frame, sizeof(basic_frame));
+		return true;
+	case END_FAILURE_STATUS:
+		uart_emul_put_rx_data(uart, refused, sizeof(refused));
+		uart_emul_put_rx_data(uart, basic_frame, sizeof(basic_frame));
+		return true;
+	default:
+		return false;
+	}
+}
+
 static void fake_on_tx(const struct device *dev, size_t size, void *user)
 {
 	static const uint8_t footer[] = {0x04, 0x03, 0x02, 0x01};
@@ -94,6 +123,9 @@ static void fake_on_tx(const struct device *dev, size_t size, void *user)
 	}
 	if (fake_ignore > 0) {
 		fake_ignore--;
+		return;
+	}
+	if (cmd == 0x00FE && fake_end()) {
 		return;
 	}
 	switch (cmd) {
@@ -144,6 +176,7 @@ static void before(void *fixture)
 	fake_cut_report = false;
 	fake_ignore = 0;
 	fake_stale_ack = false;
+	fake_end_mode = END_NORMAL;
 	txlen = 0;
 	cmds_seen = 0;
 	k_msleep(50);
@@ -259,6 +292,34 @@ ZTEST(ld2410_driver, test_full_config_sequence)
 	zassert_ok(ld2410_factory_reset(sensor));
 	zassert_ok(ld2410_config_end(sensor));
 	zassert_equal(cmds_seen, 17);
+}
+
+/* The three ways the real sensor was seen to leave configuration mode
+ * without a clean ACK. In each of them the session has ended.
+ */
+ZTEST(ld2410_driver, test_end_ack_merged_with_report)
+{
+	zassert_ok(ld2410_config_enable(sensor));
+	fake_end_mode = END_MERGED;
+	zassert_ok(ld2410_config_end(sensor));
+	zassert_equal(cmds_seen, 2, "the merged ACK must be accepted without a retry");
+	k_msleep(50);
+	zassert_equal(atomic_get(&n_frames), 1, "the report behind the ACK must survive");
+}
+
+ZTEST(ld2410_driver, test_end_without_ack_but_reports)
+{
+	zassert_ok(ld2410_config_enable(sensor));
+	fake_end_mode = END_NO_ACK;
+	zassert_ok(ld2410_config_end(sensor));
+	zassert_equal(cmds_seen, 2, "a report must end the wait without a retry");
+}
+
+ZTEST(ld2410_driver, test_end_refused_but_reports)
+{
+	zassert_ok(ld2410_config_enable(sensor));
+	fake_end_mode = END_FAILURE_STATUS;
+	zassert_ok(ld2410_config_end(sensor));
 }
 
 ZTEST(ld2410_driver, test_ack_behind_report_frame)

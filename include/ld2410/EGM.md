@@ -59,7 +59,7 @@ Reports and callback:
 Configuration session:
 
 - `[ld2410.h:ld2410_config_enable]` `int (dev)`: enter configuration mode; `-EALREADY` when the calling thread is already in it.
-- `[ld2410.h:ld2410_config_end]` `int (dev)`: leave configuration mode; `-EPERM` when the calling thread did not enable it.
+- `[ld2410.h:ld2410_config_end]` `int (dev)`: leave configuration mode; `-EPERM` when the calling thread did not enable it. Returns 0 also when the sensor sent no usable ACK but a report arrived after the command, because reports only flow outside configuration mode.
 - `[ld2410.h:ld2410_configure]` `int (dev, int (*config_fn)(const struct device *, void *), void *user_data)`: enable, run `config_fn`, end. A failed enable returns its error without calling `config_fn`. The end step is skipped when `config_fn` already ended the session with `ld2410_restart()`. Otherwise returns the error of `config_fn` if it failed, else the result of the end step. `[ld2410.c:ld2410_configure]`
 
 Sensor commands (each sends one command and waits for its ACK):

@@ -35,13 +35,16 @@ file, `main.c`, and exports no symbols other than the Zephyr entry point.
   successful fetch would print uninitialised `struct sensor_value` variables.
 - The output line prints the distance with `%.2f`, so the build needs
   `CONFIG_CBPRINTF_FP_SUPPORT=y` (`../prj.conf`).
-- No configuration session is opened and no callback is registered; the
-  sample sends no commands to the sensor [main.c].
+- At start-up, after a 1 s sleep, `main` opens and ends one empty
+  configuration session (`ld2410_config_enable`, `ld2410_config_end`) so that
+  a sensor left in configuration mode sends reports again; an error is
+  printed and the loop still runs. No callback is registered [main.c:main].
 
 ## Side Effects
 
 - Console output through `printk`, one line per second [main.c:main].
-- No writes to the sensor, its stored settings, or any GPIO.
+- Two commands to the sensor at start-up (enter and leave configuration
+  mode) [main.c:main]. No writes to its stored settings or to any GPIO.
 
 ## Verification
 

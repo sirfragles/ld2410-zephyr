@@ -1348,6 +1348,56 @@ ZTEST(ld2410_protocol, test_parser_ack_after_truncated_report)
 	zassert_ok(ld2410_parse_ack_status(&frame, LD2410_CMD_ENABLE_CONFIG));
 }
 
+/* Seen on hardware: the last ACK byte (0x01) and the first report byte (0xF4)
+ * arrive as one byte, 0xF5. Both frames must come out.
+ */
+ZTEST(ld2410_protocol, test_parser_ack_merged_with_report)
+{
+	const uint8_t data[] = {
+		0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xFE, 0x01, 0x00, 0x00,
+		0x04, 0x03, 0x02, 0xF5,
+		0xF3, 0xF2, 0xF1, 0x0D, 0x00,
+		0x02, 0xAA, 0x02, 0x2A, 0x00, 0x00, 0x2A, 0x00, 0x64, 0x29, 0x00,
+		0x55, 0x00, 0xF8, 0xF7, 0xF6, 0xF5
+	};
+	struct ld2410_parser parser;
+	struct ld2410_raw_frame frame;
+	struct ld2410_frame report;
+	int acks = 0, reports = 0;
+
+	ld2410_parser_init(&parser);
+	for (size_t i = 0; i < sizeof(data); i++) {
+		if (!ld2410_parser_feed(&parser, data[i], &frame)) {
+			continue;
+		}
+		if (frame.type == LD2410_FRAME_ACK) {
+			acks++;
+			zassert_ok(ld2410_parse_ack_status(&frame, LD2410_CMD_END_CONFIG));
+		} else {
+			reports++;
+			zassert_ok(ld2410_parse_data_frame(&frame, &report));
+			zassert_equal(report.target.moving_distance_cm, 42);
+		}
+	}
+	zassert_equal(acks, 1);
+	zassert_equal(reports, 1);
+}
+
+/* A plain 0xF5 in place of the last footer byte of a report is still an error. */
+ZTEST(ld2410_protocol, test_parser_merged_byte_only_for_ack)
+{
+	const uint8_t data[] = {
+		0xF4, 0xF3, 0xF2, 0xF1, 0x0D, 0x00,
+		0x02, 0xAA, 0x02, 0x2A, 0x00, 0x00, 0x2A, 0x00, 0x64, 0x29, 0x00,
+		0x55, 0x00, 0xF8, 0xF7, 0xF6, 0x01
+	};
+	struct ld2410_parser parser;
+	struct ld2410_raw_frame frame;
+
+	ld2410_parser_init(&parser);
+	zassert_false(feed_bytes(&parser, data, sizeof(data), &frame));
+}
+
 /* The ACK starts in the middle of the broken frame's footer. */
 ZTEST(ld2410_protocol, test_parser_ack_after_report_cut_in_footer)
 {

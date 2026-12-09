@@ -131,8 +131,8 @@ ld2410_configure(sensor, setup, NULL);
 ## Baud rate
 
 The factory default of the LD2410 is **256000 baud**. Not every UART driver
-offers that rate: the Zephyr driver for the nRF52 UARTE, for one, rejects it.
-The module used for testing had already been set to 9600.
+offers that rate: the Zephyr driver for the nRF52 UARTE, for one, rejects it
+(`-ENOTSUP`). The module used for testing had already been set to 9600.
 
 To move a sensor to another rate:
 
@@ -144,8 +144,23 @@ To move a sensor to another rate:
   `CONFIG_DIAG_SET_SENSOR_BAUD`, from any board that can talk to the sensor
   at its current rate. Switching between 9600 and 115200 this way was tested.
 
-Whether an nRF52 at 250000 baud (2.3 % off) can talk to a sensor at 256000
-has not been tested; the diagnostics sample tries it.
+An nRF52 can still talk to a sensor at 256000: set `current-speed = <250000>`
+(2.3 % off). This was measured on a XIAO nRF52840 with the Seeed mmWave
+module (LD2410B, firmware V2.44.25070917): the sensor was set to 256000, the
+host stayed at 250000, and three cycles of the diagnostics sample passed 24
+of 24 checks each, including 50 configuration sessions per cycle while
+reports were streaming. Other boards and sensor batches were not measured;
+the diagnostics sample tries 250000 by itself when 256000 is refused.
+
+### Leaving configuration mode at low baud rates
+
+At 9600 baud the tested sensor does not always send a clean ACK to "end
+configuration". In about 1 % of the sessions it either sent no ACK at all, or
+put the last ACK byte and the first byte of the next report on the line as
+one byte. The driver handles both: the parser accepts the merged byte, and
+`ld2410_config_end()` takes a report that arrives while it waits as proof
+that the sensor has left configuration mode. Measured after the fix: 1550
+back-to-back sessions without a failure (about 14 failed in 1500 before).
 
 In your own code the sequence is `ld2410_set_baud_rate()`, `ld2410_restart()`
 (both in configuration mode), then `ld2410_set_host_baud_rate()` with

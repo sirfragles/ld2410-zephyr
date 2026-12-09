@@ -27,6 +27,10 @@ The sample finds the sensor at its current rate, tells it to switch, restarts
 it and follows with the host UART. The sensor keeps the new rate: update
 `current-speed` in your devicetree afterwards.
 
+If the host UART cannot do the new rate (an nRF52 refuses 256000), the sample
+says so, and the next cycle searches for the closest rate that works. On a
+XIAO nRF52840 that is 250000; see the main README for the measurement.
+
 ## Output
 
 ```
