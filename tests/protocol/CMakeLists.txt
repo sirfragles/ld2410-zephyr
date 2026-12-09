@@ -6,3 +6,6 @@ find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(ld2410_protocol_tests)
 
 target_sources(app PRIVATE src/main.c)
+
+# The protocol layer is private to the driver
+target_include_directories(app PRIVATE ../../drivers/sensor/ld2410)

@@ -7,10 +7,12 @@
 /**
  * @file ld2410_protocol.h
  * @brief LD2410 protocol internals: frame construction and parsing.
+ *
+ * Private to the driver; applications use <ld2410/ld2410.h>.
  */
 
-#ifndef LD2410_PROTOCOL_H_
-#define LD2410_PROTOCOL_H_
+#ifndef ZEPHYR_DRIVERS_SENSOR_LD2410_LD2410_PROTOCOL_H_
+#define ZEPHYR_DRIVERS_SENSOR_LD2410_LD2410_PROTOCOL_H_
 
 #include <zephyr/kernel.h>
 #include <ld2410/ld2410.h>
@@ -19,9 +21,7 @@
 extern "C" {
 #endif
 
-/* ---------------------------------------------------------------------------
- * Protocol framing constants
- * ---------------------------------------------------------------------------*/
+/* Protocol framing constants */
 
 /* Command frame markers */
 #define LD2410_CMD_FRAME_HEADER_0  0xFD
@@ -50,9 +50,7 @@ extern "C" {
 #define LD2410_DATA_TAIL           0x55
 #define LD2410_DATA_CHECK          0x00
 
-/* ---------------------------------------------------------------------------
- * Command words (Section 2.2)
- * ---------------------------------------------------------------------------*/
+/* Command words (Section 2.2) */
 
 #define LD2410_CMD_ENABLE_CONFIG       0x00FF
 #define LD2410_CMD_END_CONFIG          0x00FE
@@ -87,17 +85,13 @@ extern "C" {
 #define LD2410_PARAM_MOVING_SENS       0x0001
 #define LD2410_PARAM_STATIC_SENS       0x0002
 
-/* ---------------------------------------------------------------------------
- * Maximum frame sizes
- * ---------------------------------------------------------------------------*/
+/* Maximum frame sizes */
 
 #define LD2410_MAX_CMD_FRAME_SIZE      64
 #define LD2410_MAX_ACK_FRAME_SIZE      64
 #define LD2410_MAX_DATA_FRAME_SIZE     64
 
-/* ---------------------------------------------------------------------------
- * Frame builder
- * ---------------------------------------------------------------------------*/
+/* Frame builder */
 
 /**
  * @brief Build a command frame.
@@ -111,9 +105,7 @@ extern "C" {
 int ld2410_build_cmd_frame(uint8_t *buf, uint16_t cmd_word,
 			   const uint8_t *data, size_t data_len);
 
-/* ---------------------------------------------------------------------------
- * Frame parser — state machine
- * ---------------------------------------------------------------------------*/
+/* Frame parser — state machine */
 
 /** Parser frame type */
 enum ld2410_frame_type {
@@ -137,6 +129,9 @@ struct ld2410_raw_frame {
 	uint8_t  payload[LD2410_MAX_DATA_FRAME_SIZE];
 };
 
+/** Bytes a frame can hold after its header: length, payload, footer */
+#define LD2410_PARSER_RAW_SIZE (2 + LD2410_MAX_DATA_FRAME_SIZE + 4)
+
 /** Parser context */
 struct ld2410_parser {
 	enum ld2410_parser_state state;
@@ -146,6 +141,12 @@ struct ld2410_parser {
 	uint16_t payload_idx;
 	uint8_t  footer_idx;
 	uint8_t  payload[LD2410_MAX_DATA_FRAME_SIZE];
+	/* Bytes consumed since the header, replayed when the frame turns out
+	 * to be broken so that a frame starting inside it is not lost.
+	 */
+	uint8_t  raw[LD2410_PARSER_RAW_SIZE];
+	uint8_t  raw_len;
+	bool     resync;
 };
 
 /**
@@ -158,15 +159,17 @@ void ld2410_parser_init(struct ld2410_parser *parser);
  *
  * @param parser  Parser context.
  * @param byte    Received byte.
+ * The sensor cuts a report frame short when it has an ACK to send. When a
+ * frame fails its length or footer check, the bytes taken for it are scanned
+ * again, so the ACK that follows the truncated report is still found.
+ *
  * @param frame   Output: filled when a complete frame is detected.
  * @return true if a complete frame is available in @p frame.
  */
 bool ld2410_parser_feed(struct ld2410_parser *parser, uint8_t byte,
 			struct ld2410_raw_frame *frame);
 
-/* ---------------------------------------------------------------------------
- * ACK response parsers
- * ---------------------------------------------------------------------------*/
+/* ACK response parsers */
 
 int ld2410_parse_ack_status(const struct ld2410_raw_frame *frame,
 			    uint16_t expected_cmd);
@@ -186,9 +189,7 @@ int ld2410_parse_distance_resolution(const struct ld2410_raw_frame *frame,
 int ld2410_parse_aux_control(const struct ld2410_raw_frame *frame,
 			     struct ld2410_aux_control *cfg);
 
-/* ---------------------------------------------------------------------------
- * Data frame parser
- * ---------------------------------------------------------------------------*/
+/* Data frame parser */
 
 int ld2410_parse_data_frame(const struct ld2410_raw_frame *raw,
 			    struct ld2410_frame *frame);
@@ -197,4 +198,4 @@ int ld2410_parse_data_frame(const struct ld2410_raw_frame *raw,
 }
 #endif
 
-#endif /* LD2410_PROTOCOL_H_ */
+#endif /* ZEPHYR_DRIVERS_SENSOR_LD2410_LD2410_PROTOCOL_H_ */

@@ -1,5 +1,10 @@
+name: ld2410
 build:
   cmake: .
   kconfig: Kconfig
   settings:
     dts_root: .
+samples:
+  - samples
+tests:
+  - tests

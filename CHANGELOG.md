@@ -1,0 +1,46 @@
+# Changelog
+
+## Unreleased
+
+Tested on Zephyr 4.4.2 with a Seeed XIAO nRF52840 and the Seeed 24GHz mmWave
+for XIAO board (LD2410B, firmware V2.44.25070917).
+
+### Fixed
+
+- **Lost ACKs.** The sensor cuts a report frame short when it has an ACK to
+  send. The parser dropped the ACK together with the broken report, so about
+  one command in five timed out and the sensor could be left in configuration
+  mode. The parser now rescans the bytes of a broken frame.
+- Commands the sensor does not answer are sent again
+  (`CONFIG_LD2410_CMD_RETRIES`), and an ACK that belongs to another command
+  is skipped instead of being taken as the answer.
+- Only `ld2410_config_enable()` took the command lock. Every command is now
+  serialised, a second `ld2410_config_enable()` from the same thread returns
+  `-EALREADY` instead of blocking forever, and `ld2410_config_end()` from a
+  thread that does not own the session returns `-EPERM`.
+- `ld2410_restart()` ends the configuration session, so
+  `ld2410_configure()` no longer finishes with a false timeout.
+- XIAO BLE overlay: the OUT pin was given as P0.26, which is the red LED.
+  D10 is P1.15.
+- The driver no longer builds when there is no `hilink,ld2410` node
+  (`depends on DT_HAS_HILINK_LD2410_ENABLED`) and selects what it needs.
+- Build warning about the unknown vendor prefix `hilink`.
+- Bytes dropped on RX buffer overflow are now logged.
+
+### Changed (breaking)
+
+- `struct ld2410_firmware_version` is now `type`, `major`, `minor` (one byte
+  each) and `build`. Firmware V2.44.25070917 used to come out as major 580.
+- `<ld2410/ld2410_protocol.h>` is no longer a public header.
+- Gate and sensitivity arguments out of range return `-EINVAL`.
+- Default `CONFIG_LD2410_CMD_TIMEOUT_MS` is 300 ms per attempt (was 1000 ms).
+- The module targets Zephyr 4.x (`DEVICE_API`); `west.yml` pins v4.4.2.
+
+### Added
+
+- Zephyr sensor API: `sensor_sample_fetch()` / `sensor_channel_get()` with
+  `SENSOR_CHAN_PROX`, `SENSOR_CHAN_DISTANCE` and driver channels.
+- `ld2410_get_latest_frame()`, `ld2410_set_host_baud_rate()`,
+  `ld2410_baud_rate_to_bps()`.
+- Samples `sensor_api` and `diagnostics`; `sample.yaml` for twister.
+- `tests/driver`: the driver against a fake sensor on an emulated UART.

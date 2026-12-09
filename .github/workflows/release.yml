@@ -20,7 +20,6 @@ jobs:
         with:
           app-path: ld2410
           toolchains: arm-zephyr-eabi
-          sdk-version: "0.16.8"
           west-group-filter: "-optional"
 
       - name: Run protocol tests
@@ -45,7 +44,6 @@ jobs:
         with:
           app-path: ld2410
           toolchains: arm-zephyr-eabi
-          sdk-version: "0.16.8"
           west-group-filter: "-optional"
 
       - name: Build sample for xiao_ble

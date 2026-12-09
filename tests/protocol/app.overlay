@@ -1,0 +1,21 @@
+/*
+ * Copyright (c) 2024 Matthew Macdonald-Wallace
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * The sensor sits on an emulated UART, so the driver builds and runs
+ * without hardware.
+ */
+
+/ {
+	euart0: uart-emul {
+		compatible = "zephyr,uart-emul";
+		status = "okay";
+		current-speed = <256000>;
+		rx-fifo-size = <256>;
+		tx-fifo-size = <256>;
+
+		ld2410: ld2410 {
+			compatible = "hilink,ld2410";
+		};
+	};
+};

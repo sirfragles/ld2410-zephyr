@@ -5,45 +5,42 @@
 # LD2410 Zephyr Driver Module
 
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![Zephyr](https://img.shields.io/badge/Zephyr-3.7+-brightgreen.svg)](https://www.zephyrproject.org)
+[![Zephyr](https://img.shields.io/badge/Zephyr-4.4-brightgreen.svg)](https://www.zephyrproject.org)
 
-Out-of-tree Zephyr RTOS driver module for the **HiLink LD2410** family of 24GHz FMCW mmWave human presence sensors.
+Out-of-tree Zephyr RTOS driver module for the **HiLink LD2410** family of
+24 GHz FMCW mmWave human presence sensors.
+
+Tested on Zephyr 4.4.2 with a Seeed XIAO nRF52840 and the Seeed 24GHz mmWave
+for XIAO board (LD2410B, firmware V2.44). Older Zephyr releases (before 4.0)
+are not supported; see [CHANGELOG.md](CHANGELOG.md).
 
 ## Features
 
-- Full serial protocol implementation (19 commands)
-- Zephyr device model integration (`DEVICE_DT_INST_DEFINE`)
-- Devicetree binding with optional OUT pin GPIO
-- Multi-instance support
-- ISR-driven async UART reception with ring buffer
-- Byte-by-byte state-machine frame parser
-- Thread-safe command/ACK synchronisation
-- Engineering mode with per-gate energy readout
-- OUT pin GPIO support (poll & interrupt-driven)
-- Auxiliary control: OUT pin polarity, light-sense gating (LD2410B/C)
-- Bluetooth on/off, password, MAC address commands (LD2410B/C)
-- Distance resolution configuration (0.75 m or 0.20 m per gate)
-- 56 unit tests (ztest) validated against protocol documentation
+- Zephyr sensor API (`sensor_sample_fetch()` / `sensor_channel_get()`)
+- Callback API with every report, including engineering mode (per-gate energy)
+- All serial configuration commands of the LD2410 / LD2410B / LD2410C
+- Devicetree binding with optional OUT pin GPIO, multi-instance
+- Safe to use from several threads
+- Recovers from the sensor's habit of cutting a report short to send an ACK,
+  and retries commands the sensor missed
+- Baud rate search and change from the host (`samples/diagnostics`)
+- Unit tests for the protocol and for the driver on an emulated UART
 
-## Supported Hardware
+## Supported hardware
 
-| Module      | UART | Bluetooth | Light Sensor | OUT Pin Config     |
-|-------------|------|-----------|--------------|--------------------|
-| LD2410      | Yes  | No        | No           | Fixed (active-high)|
-| LD2410B     | Yes  | Yes       | Yes          | Configurable       |
-| LD2410C     | Yes  | Yes       | Yes          | Configurable       |
-| Seeed XIAO mmWave (101010001) | Yes  | Yes       | Yes          | Configurable       |
+| Module                            | Bluetooth | Light sensor | OUT pin config      |
+|-----------------------------------|-----------|--------------|---------------------|
+| LD2410                            | No        | No           | Fixed (active-high) |
+| LD2410B                           | Yes       | Yes          | Configurable        |
+| LD2410C                           | Yes       | Yes          | Configurable        |
+| Seeed 24GHz mmWave for XIAO       | Yes       | Yes          | Configurable        |
 
-> **Note:** The **LD2410S** is **not supported** by this driver. Despite sharing
-> the same frame delimiters, the LD2410S uses a completely different protocol
-> (different command codes, data format, parameter model, and 16 gates instead
-> of 9). It would require a separate driver implementation.
+> The **LD2410S** is **not supported**. It shares the frame delimiters but
+> uses a different protocol.
 
 ## Installation
 
-### Option 1: West Module
-
-Add to your `west.yml` manifest:
+Add the module to your `west.yml` manifest and run `west update`:
 
 ```yaml
 manifest:
@@ -54,198 +51,195 @@ manifest:
       path: modules/lib/ld2410
 ```
 
-Then run `west update`.
-
-### Option 2: ZEPHYR_EXTRA_MODULES
+Or point a single build at a checkout:
 
 ```bash
-west build -b <board> <app> -- -DZEPHYR_EXTRA_MODULES=/path/to/ld2410
+west build -b <board> <app> -- -DZEPHYR_EXTRA_MODULES=/path/to/ld2410-zephyr
 ```
 
-## Baud Rate Configuration
+## Quick start
 
-The LD2410 factory default baud rate is **256000**, which is **not supported**
-by the nRF52 UARTE peripheral. Before connecting the sensor to an nRF52-based
-board (such as the XIAO BLE), you must change the baud rate to **9600** using
-the HLKRadarTool app:
+### 1. Devicetree
 
-1. Install the app:
-   - [Android (Google Play)](https://play.google.com/store/apps/details?id=com.hlk.hlkradartool)
-   - [iOS (App Store)](https://apps.apple.com/us/app/hlkradartool/id1638651152)
-2. Power the sensor and connect via Bluetooth (device name: `HLK-LD2410_xxxx`)
-3. Go to **More > Settings** and change the serial port baud rate to **9600**
-4. The sensor will restart with the new baud rate
-
-The driver can also change the baud rate at runtime using `ld2410_set_baud_rate()`,
-but this requires an initial connection at the current baud rate first.
-
-For more details see the
-[Seeed XIAO mmWave wiki](https://wiki.seeedstudio.com/mmwave_for_xiao/).
-
-## Quick Start
-
-### 1. Devicetree Overlay
-
-Add the sensor as a child of your UART node:
+Add the sensor as a child of a UART node. The driver is enabled
+automatically when such a node exists.
 
 ```dts
 &uart1 {
     status = "okay";
-    current-speed = <9600>;  /* LD2410 default is 256000; see Baud Rate section */
+    current-speed = <9600>;  /* must match the sensor, see "Baud rate" */
 
     ld2410: ld2410 {
         compatible = "hilink,ld2410";
-        out-gpios = <&gpio0 26 GPIO_ACTIVE_HIGH>;  /* optional */
+        out-gpios = <&gpio1 15 GPIO_ACTIVE_HIGH>;  /* optional */
     };
 };
 ```
 
-### 2. Project Configuration (`prj.conf`)
+A complete overlay for the XIAO BLE, including pin control, is in
+[samples/basic/boards/xiao_ble.overlay](samples/basic/boards/xiao_ble.overlay).
 
-```ini
-CONFIG_SERIAL=y
-CONFIG_UART_INTERRUPT_DRIVEN=y
-CONFIG_RING_BUFFER=y
-CONFIG_GPIO=y
-CONFIG_LOG=y
-CONFIG_LD2410=y
+### 2. Configuration
+
+Nothing is required in `prj.conf`: the driver selects the UART
+interrupt-driven API, the ring buffer, the sensor subsystem and, when
+`out-gpios` is used, GPIO.
+
+### 3a. Sensor API
+
+```c
+#include <zephyr/drivers/sensor.h>
+#include <ld2410/ld2410.h>
+
+const struct device *sensor = DEVICE_DT_GET_ANY(hilink_ld2410);
+struct sensor_value presence, distance;
+
+if (sensor_sample_fetch(sensor) == 0) {
+    sensor_channel_get(sensor, SENSOR_CHAN_PROX, &presence);      /* 0 or 1 */
+    sensor_channel_get(sensor, SENSOR_CHAN_DISTANCE, &distance);  /* metres */
+}
 ```
 
-### 3. Application Code
+### 3b. Callback API
 
 ```c
 #include <ld2410/ld2410.h>
 
 static void on_data(const struct ld2410_frame *frame, void *ctx)
 {
-    printk("State: %s, distance: %u cm\n",
-           ld2410_target_state_str(frame->target.state),
-           frame->target.detection_distance_cm);
+    /* Runs in the driver's RX thread, about ten times per second */
 }
 
-int main(void)
+static int setup(const struct device *dev, void *ctx)
 {
-    const struct device *sensor = DEVICE_DT_GET_ANY(hilink_ld2410);
-
-    if (!device_is_ready(sensor)) {
-        return -ENODEV;
-    }
-
-    ld2410_register_callback(sensor, on_data, NULL);
-
-    /* Configure sensor */
-    ld2410_configure(sensor, my_config_fn, NULL);
-
-    while (true) {
-        k_sleep(K_FOREVER);
-    }
+    /* Runs in configuration mode */
+    return ld2410_set_max_gate_and_duration(dev, 6, 6, 10);
 }
+
+ld2410_register_callback(sensor, on_data, NULL);
+ld2410_configure(sensor, setup, NULL);
 ```
 
-## Kconfig Options
+## Samples
 
-| Option | Default | Description |
-|--------|---------|-------------|
-| `CONFIG_LD2410_RX_BUF_SIZE` | 256 | UART receive ring buffer size (bytes) |
-| `CONFIG_LD2410_CMD_TIMEOUT_MS` | 1000 | ACK response timeout (ms) |
-| `CONFIG_LD2410_THREAD_STACK_SIZE` | 1024 | RX processing thread stack |
-| `CONFIG_LD2410_THREAD_PRIORITY` | 5 | RX processing thread priority |
-| `CONFIG_LD2410_INIT_PRIORITY` | 90 | Driver initialization priority |
-| `CONFIG_LD2410_LOG_LEVEL_*` | INF | Standard Zephyr log levels |
+| Sample                                      | What it shows                                    |
+|---------------------------------------------|--------------------------------------------------|
+| [samples/basic](samples/basic)              | Callback API, reading firmware version and settings |
+| [samples/sensor_api](samples/sensor_api)    | The generic Zephyr sensor API                    |
+| [samples/diagnostics](samples/diagnostics)  | Hardware check, baud rate search and change      |
 
-## API Reference
+## Baud rate
 
-### Configuration Commands
+The factory default of the LD2410 is **256000 baud**. Not every UART driver
+offers that rate: the Zephyr driver for the nRF52 UARTE, for one, rejects it.
+The module used for testing had already been set to 9600.
 
-All configuration commands must be called between `ld2410_config_enable()` and
-`ld2410_config_end()`, or use the `ld2410_configure()` convenience wrapper.
+To move a sensor to another rate:
 
-| Function | Cmd | Description |
-|----------|-----|-------------|
-| `ld2410_register_callback()` | - | Register data frame callback |
-| `ld2410_config_enable()` | 0x00FF | Enter configuration mode |
-| `ld2410_config_end()` | 0x00FE | Exit configuration mode |
-| `ld2410_configure()` | - | Wrapped config_enable + callback + config_end |
-| `ld2410_set_max_gate_and_duration()` | 0x0060 | Set max detection gates and timeout |
-| `ld2410_read_config()` | 0x0061 | Read all configuration parameters |
-| `ld2410_engineering_mode_enable()` | 0x0062 | Enable per-gate energy output |
-| `ld2410_engineering_mode_disable()` | 0x0063 | Disable engineering mode |
-| `ld2410_set_gate_sensitivity()` | 0x0064 | Set gate sensitivity (individual or all) |
-| `ld2410_read_firmware_version()` | 0x00A0 | Read firmware version |
-| `ld2410_set_baud_rate()` | 0x00A1 | Set UART baud rate (needs restart) |
-| `ld2410_factory_reset()` | 0x00A2 | Restore factory defaults (needs restart) |
-| `ld2410_restart()` | 0x00A3 | Restart module |
-| `ld2410_bluetooth_set()` | 0x00A4 | Enable/disable Bluetooth (B/C only) |
-| `ld2410_get_mac_address()` | 0x00A5 | Get Bluetooth MAC address (B/C only) |
-| `ld2410_bluetooth_authenticate()` | 0x00A8 | Authenticate via Bluetooth (B/C only) |
-| `ld2410_bluetooth_set_password()` | 0x00A9 | Set Bluetooth password (B/C only) |
-| `ld2410_set_distance_resolution()` | 0x00AA | Set distance resolution (B/C only) |
-| `ld2410_get_distance_resolution()` | 0x00AB | Query distance resolution (B/C only) |
-| `ld2410_set_aux_control()` | 0x00AD | Set OUT pin polarity and light-sense (B/C only) |
-| `ld2410_get_aux_control()` | 0x00AE | Query auxiliary control (B/C only) |
+- with the HLKRadarTool phone app over Bluetooth
+  ([Android](https://play.google.com/store/apps/details?id=com.hlk.hlkradartool),
+  [iOS](https://apps.apple.com/us/app/hlkradartool/id1638651152)):
+  More > Settings > serial port baud rate, or
+- with [samples/diagnostics](samples/diagnostics) and
+  `CONFIG_DIAG_SET_SENSOR_BAUD`, from any board that can talk to the sensor
+  at its current rate. Switching between 9600 and 115200 this way was tested.
 
-### OUT Pin GPIO
+Whether an nRF52 at 250000 baud (2.3 % off) can talk to a sensor at 256000
+has not been tested; the diagnostics sample tries it.
 
-Requires `out-gpios` property in devicetree.
+In your own code the sequence is `ld2410_set_baud_rate()`, `ld2410_restart()`
+(both in configuration mode), then `ld2410_set_host_baud_rate()` with
+`CONFIG_UART_USE_RUNTIME_CONFIGURE=y`, or a new `current-speed`.
 
-| Function | Description |
-|----------|-------------|
-| `ld2410_out_pin_read()` | Poll OUT pin state (1=presence, 0=clear) |
-| `ld2410_out_pin_set_interrupt()` | Register edge-triggered callback |
+## Kconfig options
 
-### Helpers
+| Option                             | Default | Description                              |
+|------------------------------------|---------|------------------------------------------|
+| `CONFIG_LD2410_RX_BUF_SIZE`        | 256     | UART receive ring buffer (bytes)         |
+| `CONFIG_LD2410_CMD_TIMEOUT_MS`     | 300     | ACK timeout for one transmission (ms)    |
+| `CONFIG_LD2410_CMD_RETRIES`        | 2       | Retries of an unanswered command         |
+| `CONFIG_LD2410_REPORT_TIMEOUT_MS`  | 2000    | Age after which a report is stale        |
+| `CONFIG_LD2410_THREAD_STACK_SIZE`  | 1024    | RX thread stack                          |
+| `CONFIG_LD2410_THREAD_PRIORITY`    | 5       | RX thread priority                       |
+| `CONFIG_LD2410_INIT_PRIORITY`      | 90      | Driver initialization priority           |
+| `CONFIG_LD2410_LOG_LEVEL_*`        | INF     | Log level                                |
 
-| Function | Description |
-|----------|-------------|
-| `ld2410_gate_to_cm()` | Convert gate index to distance in cm |
-| `ld2410_target_state_str()` | Human-readable target state string |
+## API reference
 
-## File Structure
+The full documentation is in [include/ld2410/ld2410.h](include/ld2410/ld2410.h).
+
+### Reports
+
+| Function                        | Description                                  |
+|---------------------------------|----------------------------------------------|
+| `sensor_sample_fetch()` / `sensor_channel_get()` | Zephyr sensor API           |
+| `ld2410_register_callback()`    | Callback for every report                    |
+| `ld2410_get_latest_frame()`     | Copy of the most recent report               |
+| `ld2410_out_pin_read()`         | State of the OUT pin (needs `out-gpios`)     |
+| `ld2410_out_pin_set_interrupt()`| GPIO callback on both edges of the OUT pin   |
+
+### Configuration commands
+
+All of these must run in configuration mode: between
+`ld2410_config_enable()` and `ld2410_config_end()`, or inside
+`ld2410_configure()`. The sensor sends no reports while in configuration
+mode. The thread that enabled it owns the sensor until it ends the session.
+
+| Function                              | Cmd    | Description                              |
+|---------------------------------------|--------|------------------------------------------|
+| `ld2410_config_enable()`              | 0x00FF | Enter configuration mode                 |
+| `ld2410_config_end()`                 | 0x00FE | Leave configuration mode                 |
+| `ld2410_configure()`                  | -      | Enable, run a function, end              |
+| `ld2410_set_max_gate_and_duration()`  | 0x0060 | Max detection gates, unoccupied delay    |
+| `ld2410_read_config()`                | 0x0061 | Read gates, sensitivities, delay         |
+| `ld2410_engineering_mode_enable()`    | 0x0062 | Per-gate energy in reports               |
+| `ld2410_engineering_mode_disable()`   | 0x0063 | Back to basic reports                    |
+| `ld2410_set_gate_sensitivity()`       | 0x0064 | Sensitivity of one gate or all           |
+| `ld2410_read_firmware_version()`      | 0x00A0 | Firmware version                         |
+| `ld2410_set_baud_rate()`              | 0x00A1 | Sensor baud rate (after restart)         |
+| `ld2410_factory_reset()`              | 0x00A2 | Factory defaults (after restart)         |
+| `ld2410_restart()`                    | 0x00A3 | Restart; also ends the session           |
+| `ld2410_bluetooth_set()`              | 0x00A4 | Bluetooth on/off (B/C)                   |
+| `ld2410_get_mac_address()`            | 0x00A5 | Bluetooth MAC address (B/C)              |
+| `ld2410_bluetooth_authenticate()`     | 0x00A8 | Bluetooth authentication (B/C)           |
+| `ld2410_bluetooth_set_password()`     | 0x00A9 | Bluetooth password (B/C)                 |
+| `ld2410_set_distance_resolution()`    | 0x00AA | 0.75 m or 0.20 m per gate (B/C)          |
+| `ld2410_get_distance_resolution()`    | 0x00AB | Current resolution (B/C)                 |
+| `ld2410_set_aux_control()`            | 0x00AD | OUT polarity, light-sense gating (B/C)   |
+| `ld2410_get_aux_control()`            | 0x00AE | Current auxiliary control (B/C)          |
+
+### Host side and helpers
+
+| Function                        | Description                                  |
+|---------------------------------|----------------------------------------------|
+| `ld2410_set_host_baud_rate()`   | Change the rate of the host UART             |
+| `ld2410_baud_rate_to_bps()`     | Baud selection to bits per second            |
+| `ld2410_gate_to_cm()`           | Gate index to distance                       |
+| `ld2410_target_state_str()`     | Target state as text                         |
+
+## Repository layout
 
 ```
-ld2410/
-├── CMakeLists.txt
-├── Kconfig
-├── LICENSE
-├── README.md
-├── zephyr/module.yml
-├── drivers/sensor/ld2410/
-│   ├── CMakeLists.txt
-│   ├── Kconfig
-│   ├── ld2410.c
-│   └── ld2410_protocol.c
-├── include/ld2410/
-│   ├── ld2410.h
-│   └── ld2410_protocol.h
-├── dts/bindings/sensor/
-│   └── hilink,ld2410.yaml
-├── samples/basic/
-│   ├── boards/xiao_ble.overlay
-│   └── src/main.c
-└── tests/protocol/
-    ├── testcase.yaml
-    └── src/main.c
+├── zephyr/module.yml            module definition
+├── drivers/sensor/ld2410/       driver, protocol layer, Kconfig
+├── include/ld2410/ld2410.h      public API
+├── dts/bindings/                devicetree binding, vendor prefix
+├── samples/                     basic, sensor_api, diagnostics
+└── tests/                       protocol (unit), driver (emulated UART)
 ```
 
-## Running Tests
+## Running the tests
 
-From your Zephyr workspace root:
+From the west workspace root:
 
 ```bash
-west twister -T modules/lib/ld2410/tests \
-  --extra-args ZEPHYR_EXTRA_MODULES=$(pwd)/modules/lib/ld2410 \
-  -p native_sim
+west twister -T modules/lib/ld2410/tests -p native_sim/native/64
 ```
 
-Or if cloned standalone:
+Add `--extra-args ZEPHYR_EXTRA_MODULES=/path/to/ld2410-zephyr` when the
+module is not part of the workspace manifest.
 
-```bash
-west twister -T ld2410/tests \
-  --extra-args ZEPHYR_EXTRA_MODULES=$(pwd)/ld2410 \
-  -p native_sim
-```
-
-## Protocol References
+## Protocol references
 
 - HLK-LD2410 Serial Communication Protocol V1.02
 - HLK-LD2410B Serial Communication Protocol V1.06
@@ -253,4 +247,4 @@ west twister -T ld2410/tests \
 
 ## License
 
-Apache-2.0 — See [LICENSE](LICENSE) for details.
+Apache-2.0. See [LICENSE](LICENSE).

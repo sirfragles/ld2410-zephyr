@@ -1,0 +1,12 @@
+sample:
+  name: LD2410 diagnostics sample
+  description: HiLink LD2410 mmWave presence sensor, diagnostics sample
+tests:
+  sample.ld2410.diagnostics:
+    build_only: true
+    platform_allow:
+      - xiao_ble
+    integration_platforms:
+      - xiao_ble
+    tags:
+      - sensors

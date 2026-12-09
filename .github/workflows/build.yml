@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build Sample (xiao_ble)
+    name: Build Samples (xiao_ble)
     runs-on: ubuntu-latest
 
     steps:
@@ -27,23 +27,23 @@ jobs:
         with:
           app-path: ld2410
           toolchains: arm-zephyr-eabi
-          sdk-version: "0.16.8"
           west-group-filter: "-optional"
 
-      - name: Build sample for xiao_ble
-        run: west build -b xiao_ble ld2410/samples/basic
+      - name: Build samples for xiao_ble
+        run: |
+          for s in basic sensor_api diagnostics; do
+            west build -p -b xiao_ble -d build/$s ld2410/samples/$s
+          done
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v4
         with:
           name: xiao_ble-firmware
-          path: |
-            build/zephyr/zephyr.hex
-            build/zephyr/zephyr.elf
+          path: build/*/zephyr/zephyr.uf2
           retention-days: 30
 
   test:
-    name: Protocol Tests (native_sim)
+    name: Tests (native_sim)
     runs-on: ubuntu-latest
     permissions:
       checks: write        # required by mikepenz/action-junit-report
@@ -58,13 +58,11 @@ jobs:
         with:
           app-path: ld2410
           toolchains: arm-zephyr-eabi
-          sdk-version: "0.16.8"
           west-group-filter: "-optional"
 
-      - name: Build protocol tests
+      - name: Build and run the tests
         run: |
-          west build -b native_sim/native/64 ld2410/tests/protocol \
-            -- -DZEPHYR_EXTRA_MODULES=$GITHUB_WORKSPACE/ld2410
-
-      - name: Run protocol tests
-        run: ./build/zephyr/zephyr.exe
+          for t in protocol driver; do
+            west build -p -b native_sim/native/64 -d build/$t ld2410/tests/$t
+            ./build/$t/zephyr/zephyr.exe
+          done

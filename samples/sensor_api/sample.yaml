@@ -1,0 +1,12 @@
+sample:
+  name: LD2410 sensor_api sample
+  description: HiLink LD2410 mmWave presence sensor, sensor_api sample
+tests:
+  sample.ld2410.sensor_api:
+    build_only: true
+    platform_allow:
+      - xiao_ble
+    integration_platforms:
+      - xiao_ble
+    tags:
+      - sensors

@@ -15,8 +15,11 @@
  *   - HLK-LD2410B Serial Communication Protocol V1.06
  *   - 24GHz mmWave Sensor for XIAO User Manual V1.00
  *
+ * The device also implements the Zephyr sensor API (sensor_sample_fetch() /
+ * sensor_channel_get()); see enum ld2410_sensor_channel.
+ *
  * @defgroup ld2410 LD2410 mmWave Presence Sensor
- * @ingroup sensor_interface
+ * @ingroup sensor_interface_ext
  * @{
  */
 
@@ -25,14 +28,13 @@
 
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/sensor.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-/* ---------------------------------------------------------------------------
- * Constants
- * ---------------------------------------------------------------------------*/
+/* Constants */
 
 /** Maximum number of distance gates supported by the sensor */
 #define LD2410_MAX_GATES            9  /* gates 0..8 */
@@ -49,9 +51,29 @@ extern "C" {
 /** Gate value used to configure ALL gates at once */
 #define LD2410_ALL_GATES            0xFFFF
 
-/* ---------------------------------------------------------------------------
- * Enumerations
- * ---------------------------------------------------------------------------*/
+/* Enumerations */
+
+/**
+ * Sensor API channels.
+ *
+ * Standard channels served by the driver:
+ *  - SENSOR_CHAN_PROX: 1 when any target is present, else 0
+ *  - SENSOR_CHAN_DISTANCE: detection distance in metres
+ *
+ * The channels below are specific to this driver.
+ */
+enum ld2410_sensor_channel {
+	/** Target state, an enum ld2410_target_state value in val1 */
+	LD2410_CHAN_TARGET_STATE = SENSOR_CHAN_PRIV_START,
+	/** Distance to the moving target in metres */
+	LD2410_CHAN_MOVING_DISTANCE,
+	/** Energy of the moving target, 0-100 in val1 */
+	LD2410_CHAN_MOVING_ENERGY,
+	/** Distance to the stationary target in metres */
+	LD2410_CHAN_STATIC_DISTANCE,
+	/** Energy of the stationary target, 0-100 in val1 */
+	LD2410_CHAN_STATIC_ENERGY,
+};
 
 /** Target state reported by the sensor */
 enum ld2410_target_state {
@@ -98,9 +120,7 @@ enum ld2410_data_type {
 	LD2410_DATA_BASIC       = 0x02,
 };
 
-/* ---------------------------------------------------------------------------
- * Data structures
- * ---------------------------------------------------------------------------*/
+/* Data structures */
 
 /** Basic target information (always present in reports) */
 struct ld2410_target_data {
@@ -114,8 +134,8 @@ struct ld2410_target_data {
 
 /** Engineering mode additional data (per-gate energy values) */
 struct ld2410_engineering_data {
-	uint8_t max_moving_gate;       /**< Configured max moving distance gate */
-	uint8_t max_static_gate;       /**< Configured max static distance gate */
+	uint8_t max_moving_gate;       /**< Highest moving gate in this report (N) */
+	uint8_t max_static_gate;       /**< Highest static gate in this report (N) */
 	uint8_t moving_energy[LD2410_MAX_GATES];   /**< Energy per gate (moving) */
 	uint8_t static_energy[LD2410_MAX_GATES];   /**< Energy per gate (static) */
 	uint8_t light_value;           /**< Photosensitive detection value (0-255, LD2410B/C) */
@@ -138,11 +158,17 @@ struct ld2410_config_params {
 	uint16_t no_one_duration_s;    /**< Unoccupied duration (seconds) */
 };
 
-/** Firmware version info */
+/**
+ * Firmware version info.
+ *
+ * All parts are hex-coded: firmware V2.44.25070917 is major 0x02,
+ * minor 0x44, build 0x25070917. Print it with "V%x.%02x.%08x".
+ */
 struct ld2410_firmware_version {
 	uint16_t type;                 /**< Firmware type */
-	uint16_t major;                /**< Major version */
-	uint32_t minor;                /**< Minor version (encoded date) */
+	uint8_t  major;                /**< Major version */
+	uint8_t  minor;                /**< Minor version */
+	uint32_t build;                /**< Build, a hex-coded date (YYMMDDHH) */
 };
 
 /** MAC address */
@@ -165,36 +191,39 @@ struct ld2410_aux_control {
  */
 typedef void (*ld2410_data_cb_t)(const struct ld2410_frame *frame, void *user_data);
 
-/* ---------------------------------------------------------------------------
- * Callback Registration
- * ---------------------------------------------------------------------------*/
+/* Callback Registration */
 
 /**
  * @brief Register a callback for incoming data frames.
  *
- * The callback is invoked from the driver's RX processing thread.
+ * The callback is invoked from the driver's RX processing thread for every
+ * report (about 10 per second). Keep it short and do not send commands to
+ * the sensor from it. Pass NULL to remove the callback.
  *
  * @param dev        Pointer to the LD2410 device.
- * @param cb         Callback function.
+ * @param cb         Callback function, or NULL.
  * @param user_data  Context passed to the callback.
  *
  * @retval 0       Success.
- * @retval -EINVAL Invalid arguments.
  */
 int ld2410_register_callback(const struct device *dev, ld2410_data_cb_t cb,
 			     void *user_data);
 
-/* ---------------------------------------------------------------------------
- * Configuration Commands (Section 2.2)
- * ---------------------------------------------------------------------------*/
+/* Configuration Commands (Section 2.2) */
 
 /**
  * @brief Enable configuration mode.
  *
- * Must be called before any other configuration command.
+ * Must be called before any other configuration command. The sensor stops
+ * sending reports until ld2410_config_end().
+ *
+ * The calling thread owns the sensor until it calls ld2410_config_end():
+ * commands from other threads wait. Every command is also serialised on its
+ * own, so the driver is safe to use from several threads.
  *
  * @param dev  Pointer to the LD2410 device.
  * @retval 0          Success.
+ * @retval -EALREADY  This thread already enabled configuration mode.
  * @retval -ETIMEDOUT No ACK received.
  * @retval -EIO       Sensor returned failure status.
  */
@@ -203,8 +232,11 @@ int ld2410_config_enable(const struct device *dev);
 /**
  * @brief End configuration mode and resume normal operation.
  *
+ * Releases the sensor for other threads even when the sensor does not answer.
+ *
  * @param dev  Pointer to the LD2410 device.
  * @retval 0          Success.
+ * @retval -EPERM     This thread did not enable configuration mode.
  * @retval -ETIMEDOUT No ACK received.
  * @retval -EIO       Sensor returned failure status.
  */
@@ -218,6 +250,7 @@ int ld2410_config_end(const struct device *dev);
  * @param max_static_gate    Maximum stationary detection gate (2-8).
  * @param no_one_duration_s  Unoccupied duration in seconds (0-65535).
  * @retval 0          Success.
+ * @retval -EINVAL    Gate outside 2-8.
  * @retval -ETIMEDOUT No ACK received.
  * @retval -EIO       Sensor returned failure status.
  */
@@ -268,6 +301,7 @@ int ld2410_engineering_mode_disable(const struct device *dev);
  * @param moving_sensitivity  Moving target sensitivity (0-100).
  * @param static_sensitivity  Stationary target sensitivity (0-100).
  * @retval 0          Success.
+ * @retval -EINVAL    Gate or sensitivity out of range.
  * @retval -ETIMEDOUT No ACK received.
  * @retval -EIO       Sensor returned failure status.
  */
@@ -290,7 +324,8 @@ int ld2410_read_firmware_version(const struct device *dev,
 /**
  * @brief Set the UART baud rate of the sensor.
  *
- * Takes effect after module restart. The host UART must also be reconfigured.
+ * Takes effect after module restart. The host UART must then be switched to
+ * the same rate, for example with ld2410_set_host_baud_rate().
  *
  * @param dev   Pointer to the LD2410 device.
  * @param baud  Baud rate selection.
@@ -314,6 +349,11 @@ int ld2410_factory_reset(const struct device *dev);
 
 /**
  * @brief Restart the sensor module.
+ *
+ * The sensor leaves configuration mode when it restarts, so on success this
+ * also ends the configuration session of the calling thread: do not call
+ * ld2410_config_end() afterwards. The sensor needs about a second before it
+ * reports again.
  *
  * @param dev  Pointer to the LD2410 device.
  * @retval 0          Success.
@@ -427,14 +467,51 @@ int ld2410_set_aux_control(const struct device *dev,
 int ld2410_get_aux_control(const struct device *dev,
 			   struct ld2410_aux_control *cfg);
 
-/* ---------------------------------------------------------------------------
- * Convenience helpers
- * ---------------------------------------------------------------------------*/
+/* Host side */
+
+/**
+ * @brief Convert a baud rate selection to bits per second.
+ *
+ * @param baud  Baud rate selection.
+ * @return Bits per second, or 0 for an unknown selection.
+ */
+uint32_t ld2410_baud_rate_to_bps(enum ld2410_baud_rate baud);
+
+/**
+ * @brief Change the baud rate of the host UART the sensor is attached to.
+ *
+ * Use after ld2410_set_baud_rate() and ld2410_restart(), or to find the rate
+ * a sensor with unknown settings is using.
+ *
+ * @param dev   Pointer to the LD2410 device.
+ * @param bps   Baud rate in bits per second.
+ * @retval 0          Success.
+ * @retval -ENOTSUP   CONFIG_UART_USE_RUNTIME_CONFIGURE is off, or the UART
+ *                    driver cannot be reconfigured at run time.
+ * @retval <0         Other error from the UART driver, for example when it
+ *                    does not support this rate.
+ */
+int ld2410_set_host_baud_rate(const struct device *dev, uint32_t bps);
+
+/**
+ * @brief Copy the most recent report frame.
+ *
+ * @param dev    Pointer to the LD2410 device.
+ * @param frame  Output: the latest report.
+ * @retval 0         Success.
+ * @retval -ENODATA  No report received within the last
+ *                   CONFIG_LD2410_REPORT_TIMEOUT_MS (the sensor is silent in
+ *                   configuration mode).
+ */
+int ld2410_get_latest_frame(const struct device *dev, struct ld2410_frame *frame);
+
+/* Convenience helpers */
 
 /**
  * @brief Execute a complete configuration sequence.
  *
  * Calls ld2410_config_enable(), the user callback, then ld2410_config_end().
+ * The end step is skipped when the callback restarted the sensor.
  *
  * @param dev       Pointer to the LD2410 device.
  * @param config_fn  Function containing configuration commands.
@@ -445,12 +522,11 @@ int ld2410_configure(const struct device *dev,
 		     int (*config_fn)(const struct device *dev, void *user_data),
 		     void *user_data);
 
-/* ---------------------------------------------------------------------------
- * OUT Pin — Hardware presence GPIO
- * ---------------------------------------------------------------------------
- * Available when the devicetree node includes the "out-gpios" property.
- * The driver automatically configures the GPIO during initialization.
- * ---------------------------------------------------------------------------*/
+/* OUT pin: hardware presence GPIO.
+ *
+ * Available when the devicetree node has the "out-gpios" property. The driver
+ * configures the GPIO as an input during initialization.
+ */
 
 /**
  * @brief Read the current state of the OUT pin.

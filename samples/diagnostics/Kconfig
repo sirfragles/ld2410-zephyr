@@ -1,0 +1,13 @@
+# Copyright (c) 2024 Matthew Macdonald-Wallace
+# SPDX-License-Identifier: Apache-2.0
+
+config DIAG_SET_SENSOR_BAUD
+	int "Baud rate to switch the sensor to (0 = leave unchanged)"
+	default 0
+	help
+	  When not zero and different from the rate the sensor is found at,
+	  the sample tells the sensor to use this rate, restarts it and
+	  follows with the host UART. The setting is stored in the sensor.
+	  Remember to update current-speed in the devicetree afterwards.
+
+source "Kconfig.zephyr"
