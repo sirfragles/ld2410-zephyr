@@ -25,6 +25,28 @@ The repository root holds no source files. It holds the module glue:
 - `tests/protocol`, `tests/driver`: ztest suites for `native_sim`; the sensor
   sits on an emulated UART (`zephyr,uart-emul`). Test directories have no
   contract files.
+- `.github/workflows/`: three GitHub Actions workflows.
+  - `build.yml` (workflow name `CI`) runs on a push or pull request to `main`
+    and on manual dispatch. Job `build` builds the samples `basic`,
+    `sensor_api` and `diagnostics` for `xiao_ble` and uploads the `zephyr.uf2`
+    files; job `test` builds `tests/protocol` and `tests/driver` for
+    `native_sim/native/64` and runs each `zephyr.exe`
+    [.github/workflows/build.yml:build, .github/workflows/build.yml:test].
+  - `integration.yml` has the same triggers. It writes a `user-app/west.yml`
+    that imports this module at `modules/lib/ld2410` from the checked-out
+    commit, then builds `samples/basic` for `xiao_ble` from that path
+    [.github/workflows/integration.yml:integration].
+  - `release.yml` runs on a pushed tag that matches `v*`. Job `test` runs
+    `west twister -T ld2410/tests -p native_sim`; job `build-firmware` builds
+    `samples/basic` for `xiao_ble` and renames `zephyr.hex`; job
+    `create-release` needs both and publishes a GitHub release with the
+    `.hex` file, marked as a prerelease when the tag name contains `-rc`,
+    `-beta` or `-alpha` [.github/workflows/release.yml:create-release].
+- `README.md`: hand-written user documentation (installation, quick start,
+  samples, baud rate, Kconfig options, API reference, running the tests).
+- `CHANGELOG.md`: one section, `Unreleased`, with the lists `Fixed`,
+  `Changed (breaking)` and `Added`.
+- `LICENSE`: text of the Apache License, Version 2.0.
 
 ## Subdirectories & System Boundaries
 
@@ -38,6 +60,15 @@ The repository root holds no source files. It holds the module glue:
 - samples: [./samples/EGM.md](./samples/EGM.md) - three independent
   applications (`basic`, `sensor_api`, `diagnostics`) and a shared XIAO BLE
   bootloader-restart helper (`common`).
+- dts: no contract file. Holds `bindings/sensor/hilink,ld2410.yaml` and
+  `bindings/vendor-prefixes.txt`; found by the build through `dts_root`
+  [zephyr/module.yml:dts_root].
+- tests: no contract file. Holds the applications `protocol` and `driver`,
+  each with `CMakeLists.txt`, `prj.conf`, `app.overlay`, `testcase.yaml` and
+  `src/main.c`; registered as the module's test root
+  [zephyr/module.yml:tests].
+- zephyr: no contract file. Holds only `module.yml`
+  [zephyr/module.yml:name].
 
 ## Global Invariants
 
@@ -56,16 +87,29 @@ The repository root holds no source files. It holds the module glue:
   it [drivers/sensor/ld2410/ld2410.c:ld2410_config_enable].
 - The report callback runs on the driver's RX thread, which also delivers ACKs:
   it must not send commands [drivers/sensor/ld2410/ld2410.c:ld2410_handle_report].
-- The driver uses `DEVICE_API(sensor, ...)`, so it needs Zephyr 4.0 or later
-  [drivers/sensor/ld2410/ld2410.c:ld2410_sensor_api].
+- The driver declares its sensor API with `DEVICE_API(sensor, ...)`
+  [drivers/sensor/ld2410/ld2410.c:ld2410_sensor_api]. `west.yml` pins Zephyr
+  v4.4.2 [west.yml:revision], the version `CHANGELOG.md` names as tested
+  [CHANGELOG.md:Unreleased]. This repository builds against no other Zephyr
+  version.
 
 ## Global Side Effects
 
 - One RX thread per sensor instance, a UART RX interrupt callback on the bus
   UART, and an optional GPIO input for the OUT pin
   [drivers/sensor/ld2410/ld2410.c:ld2410_init].
-- Setter commands, factory reset and restart change state stored in the sensor
-  itself, which survives a power cycle of the host.
+- Setter commands change settings held in the sensor, not in the host. The
+  public header states how long they last for two of them: the distance
+  resolution persists across power cycles
+  [include/ld2410/ld2410.h:ld2410_set_distance_resolution], and engineering
+  mode is lost on a power cycle of the sensor
+  [include/ld2410/ld2410.h:ld2410_engineering_mode_enable].
+- `ld2410_factory_reset()` restores the sensor's configuration to factory
+  defaults; this takes effect after a restart of the sensor
+  [include/ld2410/ld2410.h:ld2410_factory_reset].
+- `ld2410_restart()` stores nothing. It sends the restart command and, on
+  success, ends the calling thread's configuration session
+  [drivers/sensor/ld2410/ld2410.c:ld2410_restart].
 - `ld2410_set_host_baud_rate()` reconfigures the host UART at run time
   [drivers/sensor/ld2410/ld2410.c:ld2410_set_host_baud_rate].
 - The `diagnostics` sample built with a non-zero `CONFIG_DIAG_SET_SENSOR_BAUD`
@@ -78,8 +122,10 @@ The repository root holds no source files. It holds the module glue:
   (from the west workspace root; add
   `--extra-args ZEPHYR_EXTRA_MODULES=<path>` when the module is not in the
   manifest).
-- The paths above assume the module is imported at `modules/lib/ld2410`. In a
-  workspace created from this repository's own `west.yml` the module is at
-  `ld2410/`; replace the prefix. The same applies to the commands in the child
-  contracts.
-- Build the samples: `west build -b xiao_ble modules/lib/ld2410/samples/<name>`.
+- Build the samples: `west build -b xiao_ble modules/lib/ld2410/samples/<name>`
+  (from the west workspace root).
+- Both commands assume that another manifest imports the module at
+  `modules/lib/ld2410`. In a workspace created from this repository's own
+  `west.yml` the module is at `ld2410/` [west.yml:self]; use
+  `ld2410/tests` and `ld2410/samples/<name>` there, as
+  `.github/workflows/build.yml` does [.github/workflows/build.yml:build].

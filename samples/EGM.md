@@ -27,4 +27,7 @@ other. The three `boards/xiao_ble.overlay` files are identical.
 
 - Run: `west build -b xiao_ble modules/lib/ld2410/samples/<name>` (from the
   west workspace root), with `<name>` one of `basic`, `diagnostics`,
-  `sensor_api`.
+  `sensor_api`. This path holds only when another manifest imports the module
+  at `modules/lib/ld2410`; in a workspace created from this repository's own
+  `west.yml` the module is at `ld2410/`, so the path is
+  `ld2410/samples/<name>` [../west.yml:self].

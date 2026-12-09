@@ -29,14 +29,20 @@ symbols other than the Zephyr entry point.
 ## Invariants
 
 - `on_radar_data` runs on the driver's RX thread, about ten times per second.
-  It only copies the frame into the static `report` and gives `report_sem`; it
-  does not block or log, and must stay short [main.c:on_radar_data].
+  It only copies the frame into the static `report` while holding the
+  spinlock `report_lock`, then gives `report_sem` [main.c:on_radar_data]. It
+  sends no commands and does not log. The public header asks for a short
+  callback that sends no commands to the sensor
+  [include/ld2410/ld2410.h:ld2410_register_callback].
 - `report_sem` is a binary semaphore (initial count 0, limit 1), so several
   callbacks between two reads of `main` collapse into one wake-up
   [main.c:report_sem].
-- `report` is written by the RX thread and read by `main` without a lock
-  [main.c:report]; a line printed by `main` can mix fields of two consecutive
-  frames.
+- `report` is written by the RX thread and read by `main`, both while
+  holding the spinlock `report_lock` [main.c:report_lock]. `main` copies
+  `report.target` into a local `struct ld2410_target_data` under the lock and
+  prints from that copy, so the distance, energy and state fields of a
+  printed line come from one frame [main.c:main]. Nothing is logged while the
+  lock is held.
 - `read_sensor_info` runs inside configuration mode and returns the first
   non-zero driver error, which ends the session with that error
   [main.c:read_sensor_info].
@@ -62,5 +68,8 @@ symbols other than the Zephyr entry point.
 ## Verification
 
 - Run: `west build -b xiao_ble modules/lib/ld2410/samples/basic` (from the
-  west workspace root). The sample is build-only in twister; there are no
-  runtime tests.
+  west workspace root). This path holds only when another manifest imports the
+  module at `modules/lib/ld2410`; in a workspace created from this
+  repository's own `west.yml` the module is at `ld2410/`, so the path is
+  `ld2410/samples/basic` [../../../west.yml:self]. The sample is build-only in
+  twister; there are no runtime tests [../sample.yaml:build_only].

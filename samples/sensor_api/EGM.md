@@ -31,4 +31,7 @@ Build files in this directory:
 ## Verification
 
 - Run: `west build -b xiao_ble modules/lib/ld2410/samples/sensor_api` (from
-  the west workspace root).
+  the west workspace root). This path holds only when another manifest imports
+  the module at `modules/lib/ld2410`; in a workspace created from this
+  repository's own `west.yml` the module is at `ld2410/`, so the path is
+  `ld2410/samples/sensor_api` [../../west.yml:self].
