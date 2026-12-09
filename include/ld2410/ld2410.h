@@ -361,9 +361,14 @@ int ld2410_factory_reset(const struct device *dev);
  * ld2410_config_end() afterwards. The sensor needs about a second before it
  * reports again.
  *
+ * The sensor restarts while it still sends the ACK, and at low baud rates the
+ * ACK is cut short. Inside a configuration session a sensor that sends again
+ * on its own after the command also counts as success; the call then takes
+ * up to 2.5 seconds.
+ *
  * @param dev  Pointer to the LD2410 device.
  * @retval 0          Success.
- * @retval -ETIMEDOUT No ACK received.
+ * @retval -ETIMEDOUT No ACK received and the sensor did not send again.
  * @retval -EIO       Sensor returned failure status.
  */
 int ld2410_restart(const struct device *dev);

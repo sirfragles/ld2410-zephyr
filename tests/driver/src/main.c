@@ -31,6 +31,7 @@ static bool fake_cut_report;   /* send a truncated report right before each ACK 
 static int fake_ignore;        /* number of commands to leave unanswered */
 static bool fake_stale_ack;    /* answer with an ACK for another command first */
 static int fake_end_mode;      /* how "end configuration" is answered, see fake_end() */
+static int fake_restart_mode;  /* how "restart" is answered, see fake_restart() */
 static int cmds_seen;
 
 static const uint8_t basic_frame[] = {
@@ -105,6 +106,46 @@ static bool fake_end(void)
 	}
 }
 
+/* Seen on hardware at 9600 baud: the sensor restarts while it sends the ACK,
+ * the ACK is cut short, and about a second later the sensor sends again.
+ */
+enum {
+	RESTART_NORMAL,
+	RESTART_CUT_THEN_REPORTS,
+	RESTART_CUT_THEN_OTHER_RATE,
+	RESTART_CUT_THEN_SILENCE,
+};
+
+static void fake_boot_done(struct k_work *work)
+{
+	/* What a host sees of a sensor that sends at another baud rate */
+	static const uint8_t noise[40] = {0x9E, 0x66, 0x18, 0x7E, 0x98, 0xE6, 0x06, 0x80};
+
+	if (fake_restart_mode == RESTART_CUT_THEN_REPORTS) {
+		uart_emul_put_rx_data(uart, basic_frame, sizeof(basic_frame));
+	} else if (fake_restart_mode == RESTART_CUT_THEN_OTHER_RATE) {
+		uart_emul_put_rx_data(uart, noise, sizeof(noise));
+	}
+}
+
+static K_WORK_DELAYABLE_DEFINE(fake_boot, fake_boot_done);
+
+static bool fake_restart(void)
+{
+	static const uint8_t cut[] = {0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00, 0xA3, 0x01,
+				      0x00, 0x00, 0x04, 0x03, 0x02};
+
+	if (fake_restart_mode == RESTART_NORMAL) {
+		return false;
+	}
+	/* Only the first command reaches the sensor, the rest arrive while it boots */
+	if (!k_work_delayable_is_pending(&fake_boot)) {
+		uart_emul_put_rx_data(uart, cut, sizeof(cut));
+		k_work_schedule(&fake_boot, K_MSEC(1300));
+	}
+	return true;
+}
+
 static void fake_on_tx(const struct device *dev, size_t size, void *user)
 {
 	static const uint8_t footer[] = {0x04, 0x03, 0x02, 0x01};
@@ -126,6 +167,9 @@ static void fake_on_tx(const struct device *dev, size_t size, void *user)
 		return;
 	}
 	if (cmd == 0x00FE && fake_end()) {
+		return;
+	}
+	if (cmd == 0x00A3 && fake_restart()) {
 		return;
 	}
 	switch (cmd) {
@@ -177,6 +221,8 @@ static void before(void *fixture)
 	fake_ignore = 0;
 	fake_stale_ack = false;
 	fake_end_mode = END_NORMAL;
+	fake_restart_mode = RESTART_NORMAL;
+	(void)k_work_cancel_delayable(&fake_boot);
 	txlen = 0;
 	cmds_seen = 0;
 	k_msleep(50);
@@ -442,6 +488,44 @@ ZTEST(ld2410_driver, test_session_rules)
 static int restart_fn(const struct device *dev, void *user)
 {
 	return ld2410_restart(dev);
+}
+
+/* The ACK to "restart" is cut short, then the sensor sends reports again. */
+ZTEST(ld2410_driver, test_restart_ack_cut_then_reports)
+{
+	zassert_ok(ld2410_config_enable(sensor));
+	fake_restart_mode = RESTART_CUT_THEN_REPORTS;
+	zassert_ok(ld2410_restart(sensor));
+	/* the session is over */
+	zassert_equal(ld2410_config_end(sensor), -EPERM);
+}
+
+/* Same after a baud rate change: the sensor sends at a rate the host cannot read. */
+ZTEST(ld2410_driver, test_restart_ack_cut_then_other_rate)
+{
+	zassert_ok(ld2410_config_enable(sensor));
+	fake_restart_mode = RESTART_CUT_THEN_OTHER_RATE;
+	zassert_ok(ld2410_restart(sensor));
+	zassert_equal(ld2410_config_end(sensor), -EPERM);
+	k_msleep(50);
+}
+
+/* A sensor that stays silent has not been shown to restart. */
+ZTEST(ld2410_driver, test_restart_ack_cut_then_silence)
+{
+	zassert_ok(ld2410_config_enable(sensor));
+	fake_restart_mode = RESTART_CUT_THEN_SILENCE;
+	zassert_equal(ld2410_restart(sensor), -ETIMEDOUT);
+	fake_restart_mode = RESTART_NORMAL;
+	zassert_ok(ld2410_config_end(sensor));
+}
+
+/* Outside a configuration session reports flow all the time and prove nothing. */
+ZTEST(ld2410_driver, test_restart_without_session_needs_ack)
+{
+	fake_restart_mode = RESTART_CUT_THEN_REPORTS;
+	zassert_equal(ld2410_restart(sensor), -ETIMEDOUT);
+	k_msleep(500);
 }
 
 ZTEST(ld2410_driver, test_restart_ends_session)

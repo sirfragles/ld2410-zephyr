@@ -71,7 +71,7 @@ Sensor commands (each sends one command and waits for its ACK):
 - `[ld2410.h:ld2410_read_firmware_version]` `int (dev, struct ld2410_firmware_version *ver)`
 - `[ld2410.h:ld2410_set_baud_rate]` `int (dev, enum ld2410_baud_rate baud)`
 - `[ld2410.h:ld2410_factory_reset]` `int (dev)`
-- `[ld2410.h:ld2410_restart]` `int (dev)`
+- `[ld2410.h:ld2410_restart]` `int (dev)`: inside a configuration session returns 0 also when the ACK did not arrive but the sensor sent again on its own within 2.5 s of the command.
 - `[ld2410.h:ld2410_bluetooth_set]` `int (dev, bool enable)`
 - `[ld2410.h:ld2410_get_mac_address]` `int (dev, struct ld2410_mac_addr *mac)`
 - `[ld2410.h:ld2410_bluetooth_authenticate]` `int (dev, const char *password)`
