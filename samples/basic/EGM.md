@@ -28,9 +28,10 @@ Build files in this directory:
   `default` [boards/xiao_ble.overlay:uart1_sleep]. The overlay is identical
   in all three samples. The comment at the top of the overlay says that
   `current-speed` must match the sensor, and that the factory default of
-  256000 cannot be selected in the Zephyr nRF UART driver
-  [boards/xiao_ble.overlay:current-speed]. Nothing in this repository checks
-  that statement about the Zephyr driver.
+  256000 cannot be selected in the Zephyr nRF UART driver but 250000 works
+  with such a sensor [boards/xiao_ble.overlay:current-speed]. Both come from
+  a hardware measurement recorded in the root `README.md`; nothing in this
+  repository's code checks them.
 
 ## Subdirectories & Boundaries
 

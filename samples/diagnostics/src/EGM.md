@@ -37,7 +37,9 @@ file, `main.c`, and exports no symbols other than the Zephyr entry point.
   - Baud change [main.c:change_sensor_baud]:
     `CONFIG_DIAG_SET_SENSOR_BAUD=<rate> is not a rate the sensor has`, and
     `The sensor now uses <rate> baud: set current-speed = <<rate>> in the
-    devicetree`.
+    devicetree` when the host UART was switched, or `The sensor now uses
+    <rate> baud, which this UART cannot do: the next cycle searches for the
+    closest rate that works` when it was not.
   - Report dump, printed three times per cycle [main.c:print_latest]:
     `  no recent report`, or
     `  [<state>] moving <n> cm (E<n>), stationary <n> cm (E<n>), detection
@@ -119,9 +121,9 @@ file, `main.c`, and exports no symbols other than the Zephyr entry point.
     not return when this check fails.
   - Check `reports at the new baud rate`: at least one report arrives in
     3000 ms; `<n>` is the number of reports.
-  - It prints the `The sensor now uses <rate> baud: set current-speed = ...`
-    hint. This line is printed after every successful first check, also when
-    the second or third check failed.
+  - It prints one `The sensor now uses <rate> baud ...` line after every
+    successful first check: the `set current-speed` form when `host_baud`
+    equals the target, otherwise the `which this UART cannot do` form.
 - Checks of a cycle, in the order they run, with what each expects. `<n>` in
   the PASS / FAIL line is the return value of the call unless stated
   [main.c:run_cycle]:

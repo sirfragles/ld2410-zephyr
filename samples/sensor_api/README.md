@@ -5,6 +5,10 @@ Reads the sensor through the generic Zephyr sensor API only
 Zephyr sensor is read. Hardware, wiring and build steps are the same as for
 the [basic sample](../basic/README.md); build `samples/sensor_api` instead.
 
+At start-up the sample opens and ends one empty configuration session. A
+sensor that was left in configuration mode sends no reports, and ending a
+session brings them back.
+
 | Channel                       | Value                                  |
 |-------------------------------|----------------------------------------|
 | `SENSOR_CHAN_PROX`            | 1 when a target is present, else 0     |

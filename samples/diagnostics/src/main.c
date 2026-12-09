@@ -161,8 +161,13 @@ static void change_sensor_baud(uint32_t current)
 	}
 	count_frames(3000, &basic, &eng);
 	check("reports at the new baud rate", basic + eng > 0, basic + eng);
-	printk("The sensor now uses %u baud: set current-speed = <%u> in the devicetree\n",
-	       target, target);
+	if (host_baud == target) {
+		printk("The sensor now uses %u baud: set current-speed = <%u> in the "
+		       "devicetree\n", target, target);
+	} else {
+		printk("The sensor now uses %u baud, which this UART cannot do: the next "
+		       "cycle searches for the closest rate that works\n", target);
+	}
 }
 
 static int read_fw_fn(const struct device *dev, void *user)

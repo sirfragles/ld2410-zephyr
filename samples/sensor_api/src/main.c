@@ -16,15 +16,31 @@
 int main(void)
 {
 	const struct device *const sensor = DEVICE_DT_GET_ANY(hilink_ld2410);
+	int ret;
 
 	if (sensor == NULL || !device_is_ready(sensor)) {
 		printk("LD2410 sensor not ready\n");
 		return 0;
 	}
 
+	/* The sensor needs a moment after power-on */
+	k_sleep(K_SECONDS(1));
+
+	/* A sensor left in configuration mode, for example by a program that
+	 * was reset in the middle of a session, sends no reports. Ending one
+	 * empty session brings the reports back. This is the only call outside
+	 * the sensor API in this sample.
+	 */
+	ret = ld2410_config_enable(sensor);
+	if (ret == 0) {
+		ret = ld2410_config_end(sensor);
+	}
+	if (ret) {
+		printk("No answer from the sensor (%d): check wiring and baud rate\n", ret);
+	}
+
 	while (true) {
 		struct sensor_value presence, distance, state, energy;
-		int ret;
 
 		k_sleep(K_SECONDS(1));
 

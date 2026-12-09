@@ -6,7 +6,8 @@
  * for XIAO board, which uses exactly these pins.
  *
  * The baud rate below must match the sensor. The factory default of 256000
- * cannot be selected in the Zephyr nRF UART driver; see the README.
+ * cannot be selected in the Zephyr nRF UART driver; 250000 works with such
+ * a sensor (measured, see the README).
  *
  * Wiring:
  *   D2  (P0.28) = UART1 RX  <-- LD2410 TX

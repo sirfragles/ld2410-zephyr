@@ -41,6 +41,12 @@ for XIAO board (LD2410B, firmware V2.44.25070917).
 - Zephyr sensor API: `sensor_sample_fetch()` / `sensor_channel_get()` with
   `SENSOR_CHAN_PROX`, `SENSOR_CHAN_DISTANCE` and driver channels.
   `sensor_channel_get()` returns `-ENODATA` before the first successful fetch.
+- `samples/sensor_api` ends one empty configuration session at start-up, so a
+  sensor left in configuration mode sends reports again.
+- Measured: an nRF52840 at 250000 baud works with a sensor at its factory
+  256000 (see README).
+- Known issue recorded in the README: about 2 % of back-to-back configuration
+  sessions fail at 9600 baud in the stress test; cause not known yet.
 - `ld2410_get_latest_frame()`, `ld2410_set_host_baud_rate()`,
   `ld2410_baud_rate_to_bps()`.
 - Samples `sensor_api` and `diagnostics`; `sample.yaml` for twister.
