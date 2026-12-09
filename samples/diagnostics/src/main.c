@@ -150,6 +150,10 @@ static void change_sensor_baud(uint32_t current)
 	}
 	ret = ld2410_configure(sensor, change_baud_fn, &sel);
 	check("set sensor baud rate and restart", ret == 0, ret);
+	if (ret != 0) {
+		/* The sensor kept its rate: leave the host UART alone */
+		return;
+	}
 	ret = ld2410_set_host_baud_rate(sensor, target);
 	check("switch host UART", ret == 0, ret);
 	if (ret == 0) {

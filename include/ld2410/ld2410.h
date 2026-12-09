@@ -487,7 +487,9 @@ uint32_t ld2410_baud_rate_to_bps(enum ld2410_baud_rate baud);
  * @param bps   Baud rate in bits per second.
  * @retval 0          Success.
  * @retval -ENOTSUP   CONFIG_UART_USE_RUNTIME_CONFIGURE is off, or the UART
- *                    driver does not support this rate.
+ *                    driver cannot be reconfigured at run time.
+ * @retval <0         Other error from the UART driver, for example when it
+ *                    does not support this rate.
  */
 int ld2410_set_host_baud_rate(const struct device *dev, uint32_t bps);
 
