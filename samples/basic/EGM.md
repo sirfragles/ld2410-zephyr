@@ -18,12 +18,19 @@ Build files in this directory:
 - `boards/xiao_ble.conf` - `CONFIG_REBOOT=y`, needed by the `b` console
   command in `../common/uf2_reset.c`.
 - `boards/xiao_ble.overlay` - enables `uart1` as `nordic,nrf-uarte` at
-  `current-speed = <9600>` with TX on P0.29 (D3) and RX on P0.28 (D2, pull-up),
-  and adds the child node `ld2410` (`compatible = "hilink,ld2410"`) with
-  `out-gpios` on XIAO D10, active high with pull-down. The overlay is
-  identical in all three samples. `current-speed` must match the rate stored
-  in the sensor; the sensor's factory default of 256000 cannot be selected in
-  the Zephyr nRF UART driver.
+  `current-speed = <9600>` with TX on P0.29 (D3) and RX on P0.28 (D2, pull-up)
+  [boards/xiao_ble.overlay:uart1_default], and adds the child node `ld2410`
+  (`compatible = "hilink,ld2410"`) with `out-gpios` on XIAO D10, active high
+  with pull-down [boards/xiao_ble.overlay:ld2410]. It also defines a second
+  pinctrl state, `uart1_sleep`, that puts both pins (TX P0.29, RX P0.28) in
+  one group with `low-power-enable`; `uart1` uses it as `pinctrl-1` under the
+  name `sleep`, next to `uart1_default` as `pinctrl-0` under the name
+  `default` [boards/xiao_ble.overlay:uart1_sleep]. The overlay is identical
+  in all three samples. The comment at the top of the overlay says that
+  `current-speed` must match the sensor, and that the factory default of
+  256000 cannot be selected in the Zephyr nRF UART driver
+  [boards/xiao_ble.overlay:current-speed]. Nothing in this repository checks
+  that statement about the Zephyr driver.
 
 ## Subdirectories & Boundaries
 
@@ -36,4 +43,7 @@ Build files in this directory:
 ## Verification
 
 - Run: `west build -b xiao_ble modules/lib/ld2410/samples/basic` (from the
-  west workspace root).
+  west workspace root). This path holds only when another manifest imports the
+  module at `modules/lib/ld2410`; in a workspace created from this
+  repository's own `west.yml` the module is at `ld2410/`, so the path is
+  `ld2410/samples/basic` [../../west.yml:self].

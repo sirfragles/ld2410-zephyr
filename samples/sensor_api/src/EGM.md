@@ -26,7 +26,13 @@ file, `main.c`, and exports no symbols other than the Zephyr entry point.
   non-zero return the pass prints `No report from the sensor (<ret>)` and
   reads no channels [main.c:main].
 - The return values of the four `sensor_channel_get` calls are not checked
-  [main.c:main].
+  [main.c:main]. In the driver, `sensor_channel_get` returns `-ENODATA` and
+  leaves the output untouched until one `sensor_sample_fetch` has succeeded
+  [../../../drivers/sensor/ld2410/ld2410.c:ld2410_channel_get]. The sample
+  reaches the four calls only in a pass whose `sensor_sample_fetch` returned
+  0 (a failed fetch ends the pass with `continue`), so they read the report
+  of that fetch [main.c:main]. Code that moves the calls before the first
+  successful fetch would print uninitialised `struct sensor_value` variables.
 - The output line prints the distance with `%.2f`, so the build needs
   `CONFIG_CBPRINTF_FP_SUPPORT=y` (`../prj.conf`).
 - No configuration session is opened and no callback is registered; the
@@ -40,5 +46,9 @@ file, `main.c`, and exports no symbols other than the Zephyr entry point.
 ## Verification
 
 - Run: `west build -b xiao_ble modules/lib/ld2410/samples/sensor_api` (from
-  the west workspace root). The sample is build-only in twister; there are no
-  runtime tests.
+  the west workspace root). This path holds only when another manifest imports
+  the module at `modules/lib/ld2410`; in a workspace created from this
+  repository's own `west.yml` the module is at `ld2410/`, so the path is
+  `ld2410/samples/sensor_api` [../../../west.yml:self]. The sample is
+  build-only in twister; there are no runtime tests
+  [../sample.yaml:build_only].

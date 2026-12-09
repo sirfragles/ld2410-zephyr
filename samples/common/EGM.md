@@ -24,12 +24,13 @@ RESET. The file is not a library: each sample's `CMakeLists.txt` adds it to the
 ## Invariants
 
 - Built only when `CONFIG_BOARD_XIAO_BLE` is set
-  [../basic/CMakeLists.txt, ../diagnostics/CMakeLists.txt,
-  ../sensor_api/CMakeLists.txt]. The code calls the nRF HAL
-  (`hal/nrf_power.h`) directly, so it does not build for other SoC families
-  [uf2_reset.c].
+  [../basic/CMakeLists.txt:target_sources_ifdef,
+  ../diagnostics/CMakeLists.txt:target_sources_ifdef,
+  ../sensor_api/CMakeLists.txt:target_sources_ifdef]. The code includes
+  `hal/nrf_power.h` and calls the nRF HAL function `nrf_power_gpregret_set`
+  directly [uf2_reset.c:uf2_reset_thread].
 - Needs `CONFIG_REBOOT=y` for `sys_reboot`; each sample sets it in
-  `boards/xiao_ble.conf`.
+  `boards/xiao_ble.conf` [../basic/boards/xiao_ble.conf:CONFIG_REBOOT].
 - The devicetree must have a `zephyr,console` chosen node
   [uf2_reset.c:uf2_reset_thread].
 - GPREGRET register 0 is written before `sys_reboot(SYS_REBOOT_COLD)`; the
@@ -52,5 +53,8 @@ RESET. The file is not a library: each sample's `CMakeLists.txt` adds it to the
 ## Verification
 
 - Run: `west build -b xiao_ble modules/lib/ld2410/samples/basic` (from the
-  west workspace root). This directory has no build of its own; building any
-  of the three samples for `xiao_ble` compiles the file.
+  west workspace root). This path holds only when another manifest imports the
+  module at `modules/lib/ld2410`; in a workspace created from this
+  repository's own `west.yml` the module is at `ld2410/`, so the path is
+  `ld2410/samples/basic` [../../west.yml:self]. This directory has no build of
+  its own; building any of the three samples for `xiao_ble` compiles the file.

@@ -415,6 +415,8 @@ ZTEST(ld2410_driver, test_sensor_api)
 	/* before() waited long enough for older reports to expire */
 	k_msleep(CONFIG_LD2410_REPORT_TIMEOUT_MS + 50);
 	zassert_equal(sensor_sample_fetch(sensor), -ENODATA);
+	/* Nothing was ever fetched, so there is nothing to read */
+	zassert_equal(sensor_channel_get(sensor, SENSOR_CHAN_PROX, &v), -ENODATA);
 
 	uart_emul_put_rx_data(uart, basic_frame, sizeof(basic_frame));
 	k_msleep(50);

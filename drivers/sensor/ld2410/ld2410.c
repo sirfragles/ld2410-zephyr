@@ -60,8 +60,9 @@ struct ld2410_data {
 	ld2410_data_cb_t data_cb;
 	void *data_cb_user;
 
-	/* Report taken by sensor_sample_fetch() */
+	/* Report taken by sensor_sample_fetch(), guarded by frame_lock */
 	struct ld2410_frame fetched;
+	bool have_fetched;
 };
 
 /* UART ISR callback */
@@ -685,9 +686,22 @@ static int ld2410_sample_fetch(const struct device *dev, enum sensor_channel cha
 {
 	struct ld2410_data *data = dev->data;
 
+	struct ld2410_frame frame;
+	int ret;
+
 	ARG_UNUSED(chan);
 
-	return ld2410_get_latest_frame(dev, &data->fetched);
+	ret = ld2410_get_latest_frame(dev, &frame);
+	if (ret) {
+		return ret;
+	}
+
+	K_SPINLOCK(&data->frame_lock) {
+		data->fetched = frame;
+		data->have_fetched = true;
+	}
+
+	return 0;
 }
 
 static void ld2410_cm_to_value(uint16_t cm, struct sensor_value *val)
@@ -700,7 +714,18 @@ static int ld2410_channel_get(const struct device *dev, enum sensor_channel chan
 			      struct sensor_value *val)
 {
 	struct ld2410_data *data = dev->data;
-	const struct ld2410_target_data *t = &data->fetched.target;
+	struct ld2410_target_data target;
+	const struct ld2410_target_data *t = &target;
+	bool fetched;
+
+	K_SPINLOCK(&data->frame_lock) {
+		target = data->fetched.target;
+		fetched = data->have_fetched;
+	}
+
+	if (!fetched) {
+		return -ENODATA;
+	}
 
 	val->val2 = 0;
 
@@ -769,18 +794,22 @@ static int ld2410_init(const struct device *dev)
 	k_mutex_init(&data->lock);
 	k_msgq_init(&data->ack_q, data->ack_q_buf, sizeof(struct ld2410_raw_frame), 2);
 
-	k_thread_create(&data->rx_thread, data->rx_stack,
-			CONFIG_LD2410_THREAD_STACK_SIZE,
-			ld2410_rx_thread_fn, (void *)dev, NULL, NULL,
-			CONFIG_LD2410_THREAD_PRIORITY, 0, K_NO_WAIT);
-	k_thread_name_set(&data->rx_thread, dev->name);
-
+	/* Set the callback first: if the UART cannot do it, no thread is left
+	 * running behind a device that failed to initialise.
+	 */
 	ret = uart_irq_callback_user_data_set(config->uart_dev, ld2410_uart_isr,
 					      (void *)dev);
 	if (ret) {
 		LOG_ERR("UART does not support the interrupt-driven API: %d", ret);
 		return ret;
 	}
+
+	k_thread_create(&data->rx_thread, data->rx_stack,
+			CONFIG_LD2410_THREAD_STACK_SIZE,
+			ld2410_rx_thread_fn, (void *)dev, NULL, NULL,
+			CONFIG_LD2410_THREAD_PRIORITY, 0, K_NO_WAIT);
+	k_thread_name_set(&data->rx_thread, dev->name);
+
 	uart_irq_rx_enable(config->uart_dev);
 
 	return 0;

@@ -16,7 +16,9 @@
  *   - 24GHz mmWave Sensor for XIAO User Manual V1.00
  *
  * The device also implements the Zephyr sensor API (sensor_sample_fetch() /
- * sensor_channel_get()); see enum ld2410_sensor_channel.
+ * sensor_channel_get()); see enum ld2410_sensor_channel. sensor_channel_get()
+ * returns -ENODATA until sensor_sample_fetch() has succeeded once, and after
+ * that the values of the last successful fetch.
  *
  * @defgroup ld2410 LD2410 mmWave Presence Sensor
  * @ingroup sensor_interface_ext

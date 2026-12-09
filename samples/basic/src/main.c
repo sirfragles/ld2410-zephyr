@@ -13,6 +13,7 @@
 LOG_MODULE_REGISTER(app, LOG_LEVEL_INF);
 
 static K_SEM_DEFINE(report_sem, 0, 1);
+static struct k_spinlock report_lock;
 static struct ld2410_frame report;
 
 /* Called from the driver's RX thread about ten times per second: just hand
@@ -22,7 +23,9 @@ static void on_radar_data(const struct ld2410_frame *frame, void *user_data)
 {
 	ARG_UNUSED(user_data);
 
-	report = *frame;
+	K_SPINLOCK(&report_lock) {
+		report = *frame;
+	}
 	k_sem_give(&report_sem);
 }
 
@@ -84,7 +87,12 @@ int main(void)
 			continue;
 		}
 
-		const struct ld2410_target_data *t = &report.target;
+		struct ld2410_target_data target;
+		const struct ld2410_target_data *t = &target;
+
+		K_SPINLOCK(&report_lock) {
+			target = report.target;
+		}
 
 		LOG_INF("[%s] moving %u cm (E%u), stationary %u cm (E%u), OUT pin %d",
 			ld2410_target_state_str(t->state),
