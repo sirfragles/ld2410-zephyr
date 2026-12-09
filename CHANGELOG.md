@@ -13,6 +13,12 @@ for XIAO board (LD2410B, firmware V2.44.25070917).
   About 1 % of sessions failed with `-ETIMEDOUT` or `-EIO`. The parser now
   accepts the merged byte, and `ld2410_config_end()` treats a report received
   while it waits as the end of the session.
+  Checked at all eight sensor baud rates: 300 sessions each, none failed.
+- **Restart at low baud rates.** The sensor restarts while it still sends the
+  ACK to "restart"; at 9600 baud the ACK was cut short in up to half of the
+  restarts and `ld2410_restart()` returned `-ETIMEDOUT`, also right after
+  `ld2410_set_baud_rate()`. Inside a configuration session a sensor that
+  sends again on its own now counts as a successful restart.
 - **Lost ACKs.** The sensor cuts a report frame short when it has an ACK to
   send. The parser dropped the ACK together with the broken report, so about
   one command in five timed out and the sensor could be left in configuration

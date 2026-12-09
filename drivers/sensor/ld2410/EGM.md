@@ -87,7 +87,15 @@ value" means the frame carries the command word only.
 - `[ld2410.c:ld2410_factory_reset]` - `LD2410_CMD_FACTORY_RESET`, no value.
 - `[ld2410.c:ld2410_restart]` - `LD2410_CMD_RESTART`, no value. On success,
   when the caller owns the configuration session, it also ends that session
-  and releases the mutex. On failure the session stays open.
+  and releases the mutex. On failure the session stays open. After
+  `-ETIMEDOUT`, when the caller owns the session, it waits until
+  `LD2410_RESTART_WAIT_MS` (2500 ms) after the command for the sensor to send
+  on its own - a report received at or after the command, or
+  `LD2410_RESTART_RX_BYTES` (16) bytes counted in `rx_count` - and returns 0
+  when it does (`[ld2410.c:ld2410_sends_again]`). The sensor restarts while
+  it sends the ACK, which is cut short at low baud rates.
+  `[ld2410.c:ld2410_send_cmd]` does not log the timeout of this command;
+  `ld2410_restart` logs it when the result stays `-ETIMEDOUT`.
 - `[ld2410.c:ld2410_bluetooth_set]` - `LD2410_CMD_BLUETOOTH_SET` with the word
   `0x0001` (enable) or `0x0000` (disable).
 - `[ld2410.c:ld2410_get_mac_address]` - `LD2410_CMD_GET_MAC` with the word

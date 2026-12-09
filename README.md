@@ -162,6 +162,34 @@ one byte. The driver handles both: the parser accepts the merged byte, and
 that the sensor has left configuration mode. Measured after the fix: 1550
 back-to-back sessions without a failure (about 14 failed in 1500 before).
 
+The same test at every rate the sensor offers, 300 back-to-back sessions
+each, after the fix:
+
+| Sensor rate | Host rate | Failed sessions |
+|-------------|-----------|-----------------|
+| 9600        | 9600      | 0 of 300        |
+| 19200       | 19200     | 0 of 300        |
+| 38400       | 38400     | 0 of 300        |
+| 57600       | 57600     | 0 of 300        |
+| 115200      | 115200    | 0 of 300        |
+| 230400      | 230400    | 0 of 300        |
+| 256000      | 250000    | 0 of 300        |
+| 460800      | 460800    | 0 of 300        |
+
+One board and one sensor (XIAO nRF52840, LD2410B firmware V2.44.25070917).
+
+### Restart at low baud rates
+
+The sensor restarts while it still sends the ACK to "restart". At 9600 baud
+the 14-byte ACK takes about 15 ms and was cut short after 10 to 13 bytes in
+up to half of the restarts (20 of 50 in one run); at 115200 baud it always
+arrived whole. In configuration mode the sensor only answers commands, so
+`ld2410_restart()` called inside a session takes a sensor that sends again
+on its own as proof of the restart: a report, or a run of unreadable bytes
+when the baud rate was changed. Measured after the fix: 100 restarts at
+9600, 19200, 115200 and 230400 baud, half of them with a baud rate change,
+all successful; 7 of them had a cut ACK.
+
 In your own code the sequence is `ld2410_set_baud_rate()`, `ld2410_restart()`
 (both in configuration mode), then `ld2410_set_host_baud_rate()` with
 `CONFIG_UART_USE_RUNTIME_CONFIGURE=y`, or a new `current-speed`.

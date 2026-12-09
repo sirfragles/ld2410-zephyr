@@ -52,6 +52,7 @@ struct ld2410_data {
 	k_tid_t cfg_owner;
 	struct k_msgq ack_q;
 	atomic_t end_pending; /* config_end() is waiting for its ACK */
+	atomic_t rx_count;    /* bytes received, wraps */
 	char ack_q_buf[2 * sizeof(struct ld2410_raw_frame)];
 
 	/* Latest report and user callback, shared with the RX thread */
@@ -69,6 +70,16 @@ struct ld2410_data {
 
 /* How long config_end() waits for a report when the ACK was not usable */
 #define LD2410_END_REPORT_WAIT_MS 250
+
+/* How long restart() waits, from the command, for the sensor to send again
+ * when the ACK was not usable. The tested sensor needs about 1.3 s.
+ */
+#define LD2410_RESTART_WAIT_MS 2500
+
+/* Bytes that count as a sensor sending on its own. One report is 23 bytes,
+ * a glitch on the line while the sensor restarts is one or two.
+ */
+#define LD2410_RESTART_RX_BYTES 16
 
 /* UART ISR callback */
 
@@ -163,6 +174,7 @@ static void ld2410_rx_thread_fn(void *p1, void *p2, void *p3)
 		}
 
 		while (ring_buf_get(&data->rx_ring, &byte, 1) == 1) {
+			atomic_inc(&data->rx_count);
 			if (!ld2410_parser_feed(&data->parser, byte, &frame)) {
 				continue;
 			}
@@ -243,7 +255,8 @@ static int ld2410_send_cmd(const struct device *dev, uint16_t cmd_word,
 
 	k_mutex_unlock(&data->lock);
 
-	if (ret) {
+	/* restart() reports its own timeout: it has a second way to find out */
+	if (ret && cmd_word != LD2410_CMD_RESTART) {
 		LOG_ERR("Timeout waiting for ACK to cmd 0x%04X", cmd_word);
 	}
 
@@ -515,10 +528,52 @@ int ld2410_factory_reset(const struct device *dev)
 	return ld2410_status_cmd(dev, LD2410_CMD_FACTORY_RESET, NULL, 0);
 }
 
+/* True when the sensor starts to send on its own before 'end': a report
+ * received at or after 'since', or a run of bytes that are not a report (the
+ * sensor sends at another rate after a baud rate change).
+ */
+static bool ld2410_sends_again(struct ld2410_data *data, int64_t since, k_timepoint_t end)
+{
+	atomic_val_t start = atomic_get(&data->rx_count);
+
+	while (true) {
+		bool seen = false;
+
+		K_SPINLOCK(&data->frame_lock) {
+			seen = data->have_latest && data->latest_ms >= since;
+		}
+		if (seen || (uint32_t)(atomic_get(&data->rx_count) - start) >=
+			    LD2410_RESTART_RX_BYTES) {
+			return true;
+		}
+		if (sys_timepoint_expired(end)) {
+			return false;
+		}
+		k_msleep(10);
+	}
+}
+
 int ld2410_restart(const struct device *dev)
 {
 	struct ld2410_data *data = dev->data;
+	int64_t sent = k_uptime_get();
+	k_timepoint_t end = sys_timepoint_calc(K_MSEC(LD2410_RESTART_WAIT_MS));
 	int ret = ld2410_status_cmd(dev, LD2410_CMD_RESTART, NULL, 0);
+
+	/* The sensor restarts while it still sends the ACK. At low baud rates
+	 * the ACK is cut short and never arrives. In configuration mode the
+	 * sensor only answers commands, so a sensor that sends on its own
+	 * after the command has restarted. This needs a configuration session:
+	 * outside of one the sensor sends reports all the time.
+	 */
+	if (ret == -ETIMEDOUT && data->cfg_owner == k_current_get() &&
+	    ld2410_sends_again(data, sent, end)) {
+		LOG_DBG("Restart confirmed by the sensor sending again");
+		ret = 0;
+	}
+	if (ret == -ETIMEDOUT) {
+		LOG_ERR("Timeout waiting for ACK to cmd 0x%04X", LD2410_CMD_RESTART);
+	}
 
 	/* The sensor leaves config mode when it restarts */
 	if (ret == 0 && data->cfg_owner == k_current_get()) {
