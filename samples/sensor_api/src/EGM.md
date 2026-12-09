@@ -1,0 +1,44 @@
+# sensor_api sample source
+
+## Overview
+
+Application code of the `sensor_api` sample. It reads the LD2410 through the
+generic Zephyr sensor API only (`sensor_sample_fetch` and
+`sensor_channel_get`) and prints one line per second. The directory holds one
+file, `main.c`, and exports no symbols other than the Zephyr entry point.
+
+## Interface
+
+- `int main(void)` [main.c:main] - application entry point. Gets the device
+  with `DEVICE_DT_GET_ANY(hilink_ld2410)`, returns 0 after printing
+  `LD2410 sensor not ready` if the device is `NULL` or not ready, otherwise
+  never returns.
+- Sensor channels read [main.c:main]: `SENSOR_CHAN_PROX`,
+  `SENSOR_CHAN_DISTANCE`, and the driver-specific `LD2410_CHAN_TARGET_STATE`
+  and `LD2410_CHAN_STATIC_ENERGY`, each cast to `enum sensor_channel`.
+- Driver API consumed [main.c:main]: `ld2410_target_state_str` and the two
+  `LD2410_CHAN_*` channel identifiers. The contract for these is the public
+  header `include/ld2410/ld2410.h` at the repository root.
+
+## Invariants
+
+- `sensor_sample_fetch` is called once per loop pass, after a 1 s sleep. On a
+  non-zero return the pass prints `No report from the sensor (<ret>)` and
+  reads no channels [main.c:main].
+- The return values of the four `sensor_channel_get` calls are not checked
+  [main.c:main].
+- The output line prints the distance with `%.2f`, so the build needs
+  `CONFIG_CBPRINTF_FP_SUPPORT=y` (`../prj.conf`).
+- No configuration session is opened and no callback is registered; the
+  sample sends no commands to the sensor [main.c].
+
+## Side Effects
+
+- Console output through `printk`, one line per second [main.c:main].
+- No writes to the sensor, its stored settings, or any GPIO.
+
+## Verification
+
+- Run: `west build -b xiao_ble modules/lib/ld2410/samples/sensor_api` (from
+  the west workspace root). The sample is build-only in twister; there are no
+  runtime tests.
