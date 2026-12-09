@@ -1,49 +1,77 @@
 # Copyright (c) 2024 Matthew Macdonald-Wallace
 # SPDX-License-Identifier: Apache-2.0
 
+DT_COMPAT_HILINK_LD2410 := hilink,ld2410
+
 menuconfig LD2410
-	bool "LD2410 24GHz mmWave Presence Sensor"
+	bool "HiLink LD2410 24 GHz mmWave presence sensor"
 	default y
-	depends on SERIAL
-	depends on UART_INTERRUPT_DRIVEN
-	depends on RING_BUFFER
+	depends on DT_HAS_HILINK_LD2410_ENABLED
+	depends on SERIAL && SERIAL_SUPPORT_INTERRUPT
+	select UART_INTERRUPT_DRIVEN
+	select RING_BUFFER
+	select SENSOR
+	select GPIO if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),out-gpios)
 	help
-	  Enable driver for HiLink LD2410 family 24GHz mmWave human
-	  presence sensors (LD2410, LD2410B, LD2410C).
+	  Enable the driver for the HiLink LD2410 family of 24 GHz mmWave
+	  human presence sensors (LD2410, LD2410B, LD2410C). The sensor is
+	  a child node of a UART in the devicetree.
 
 if LD2410
 
 config LD2410_RX_BUF_SIZE
 	int "UART receive ring buffer size"
 	default 256
+	range 64 4096
 	help
-	  Size of the UART receive ring buffer in bytes.
+	  Size of the UART receive ring buffer in bytes. A report frame is
+	  23 bytes, or 45 bytes in engineering mode.
 
 config LD2410_CMD_TIMEOUT_MS
 	int "Command ACK response timeout (ms)"
-	default 1000
+	default 300
+	range 50 10000
 	help
-	  Timeout in milliseconds for ACK responses from
-	  configuration commands.
+	  How long to wait for the ACK to one transmission of a command.
+
+config LD2410_CMD_RETRIES
+	int "Command retries"
+	default 2
+	range 0 10
+	help
+	  How many times a command is sent again when the sensor does not
+	  answer. The sensor misses a command now and then while it is
+	  sending a report.
+
+config LD2410_REPORT_TIMEOUT_MS
+	int "Report age limit (ms)"
+	default 2000
+	help
+	  A report older than this is not returned by sensor_sample_fetch()
+	  or ld2410_get_latest_frame(), which then fail with -ENODATA. The
+	  sensor reports about ten times per second outside configuration
+	  mode.
 
 config LD2410_THREAD_STACK_SIZE
 	int "RX processing thread stack size"
 	default 1024
 	help
-	  Stack size for the UART receive processing thread.
+	  Stack size of the thread that parses received bytes and calls the
+	  report callback.
 
 config LD2410_THREAD_PRIORITY
 	int "RX processing thread priority"
 	default 5
 	help
-	  Cooperative priority for the RX processing thread.
+	  Priority of the RX processing thread. Values of zero and above are
+	  preemptible, negative values are cooperative.
 
 config LD2410_INIT_PRIORITY
 	int "Driver initialization priority"
-	default 90
+	default SENSOR_INIT_PRIORITY
 	help
-	  Initialization priority for the LD2410 driver.
-	  Must be higher than SERIAL_INIT_PRIORITY.
+	  Initialization priority of the driver. Must be higher than the
+	  priority of the UART and GPIO drivers it uses.
 
 module = LD2410
 module-str = ld2410

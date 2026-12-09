@@ -12,112 +12,88 @@
 
 LOG_MODULE_REGISTER(app, LOG_LEVEL_INF);
 
-/* ---------------------------------------------------------------------------
- * Data callback — invoked from the driver RX thread
- * ---------------------------------------------------------------------------*/
+static K_SEM_DEFINE(report_sem, 0, 1);
+static struct ld2410_frame report;
 
+/* Called from the driver's RX thread about ten times per second: just hand
+ * the report over to main().
+ */
 static void on_radar_data(const struct ld2410_frame *frame, void *user_data)
 {
 	ARG_UNUSED(user_data);
 
-	const struct ld2410_target_data *t = &frame->target;
-
-	LOG_INF("[%s] mov=%ucm(E%u) sta=%ucm(E%u) det=%ucm",
-		ld2410_target_state_str(t->state),
-		t->moving_distance_cm, t->moving_energy,
-		t->static_distance_cm, t->static_energy,
-		t->detection_distance_cm);
-
-	if (frame->type == LD2410_DATA_ENGINEERING) {
-		const struct ld2410_engineering_data *e = &frame->engineering;
-
-		for (int i = 0; i < LD2410_MAX_GATES; i++) {
-			LOG_INF("  Gate %d: mov=%3u sta=%3u",
-				i, e->moving_energy[i], e->static_energy[i]);
-		}
-
-		LOG_INF("  Light: %u  OUT: %s", e->light_value,
-			e->out_pin_state ? "presence" : "clear");
-	}
+	report = *frame;
+	k_sem_give(&report_sem);
 }
 
-/* ---------------------------------------------------------------------------
- * Configuration callback
- * ---------------------------------------------------------------------------*/
-
-static int my_config(const struct device *dev, void *user_data)
+/* Runs inside configuration mode */
+static int read_sensor_info(const struct device *dev, void *user_data)
 {
-	ARG_UNUSED(user_data);
+	struct ld2410_firmware_version ver;
+	struct ld2410_config_params params;
 	int ret;
 
-	/* Read firmware version */
-	struct ld2410_firmware_version ver;
+	ARG_UNUSED(user_data);
 
 	ret = ld2410_read_firmware_version(dev, &ver);
-	if (ret == 0) {
-		LOG_INF("Firmware: type=0x%04x V%u.%08X",
-			ver.type, ver.major, ver.minor);
-	}
-
-	/* Set detection range: max gate 6 (~4.5m), timeout 10s */
-	ret = ld2410_set_max_gate_and_duration(dev, 6, 6, 10);
 	if (ret) {
-		LOG_ERR("Set max gate failed: %d", ret);
 		return ret;
 	}
+	LOG_INF("Firmware V%x.%02x.%08x", ver.major, ver.minor, ver.build);
 
-	/* Set all gates: moving=40, stationary=30 */
-	ret = ld2410_set_gate_sensitivity(dev, LD2410_ALL_GATES, 40, 30);
+	ret = ld2410_read_config(dev, &params);
 	if (ret) {
-		LOG_ERR("Set sensitivity failed: %d", ret);
 		return ret;
 	}
+	LOG_INF("Max gate: moving %u, stationary %u; unoccupied after %u s",
+		params.max_moving_gate, params.max_static_gate,
+		params.no_one_duration_s);
 
-	/* Enable engineering mode for per-gate energy data */
-	ret = ld2410_engineering_mode_enable(dev);
-	if (ret) {
-		LOG_ERR("Engineering mode failed: %d", ret);
-		return ret;
-	}
+	/* Settings are stored in the sensor. To change them, for example:
+	 *
+	 *   ld2410_set_max_gate_and_duration(dev, 6, 6, 10);
+	 *   ld2410_set_gate_sensitivity(dev, LD2410_ALL_GATES, 40, 30);
+	 */
 
-	LOG_INF("Configuration complete");
 	return 0;
 }
 
-/* ---------------------------------------------------------------------------
- * Main
- * ---------------------------------------------------------------------------*/
-
 int main(void)
 {
-	const struct device *sensor = DEVICE_DT_GET_ANY(hilink_ld2410);
+	const struct device *const sensor = DEVICE_DT_GET_ANY(hilink_ld2410);
+	int ret;
 
-	if (!sensor || !device_is_ready(sensor)) {
+	if (sensor == NULL || !device_is_ready(sensor)) {
 		LOG_ERR("LD2410 sensor not ready");
-		return -ENODEV;
+		return 0;
 	}
 
-	LOG_INF("LD2410 mmWave sensor ready");
+	/* The sensor needs a moment after power-on */
+	k_sleep(K_SECONDS(1));
 
-	/* Register data callback */
+	ret = ld2410_configure(sensor, read_sensor_info, NULL);
+	if (ret) {
+		LOG_ERR("No answer from the sensor (%d): check wiring and baud rate", ret);
+	}
+
 	ld2410_register_callback(sensor, on_radar_data, NULL);
 
-	/* Wait for sensor to stabilize after power-on */
-	k_sleep(K_SECONDS(3));
-
-	/* Run configuration sequence */
-	int ret = ld2410_configure(sensor, my_config, NULL);
-
-	if (ret) {
-		LOG_ERR("Configuration failed: %d", ret);
-		return ret;
-	}
-
-	LOG_INF("Sensor ready — receiving data via callback");
-
-	/* Data arrives via callback — nothing else to do */
 	while (true) {
-		k_sleep(K_SECONDS(60));
+		if (k_sem_take(&report_sem, K_SECONDS(2)) != 0) {
+			LOG_WRN("No reports from the sensor");
+			continue;
+		}
+
+		const struct ld2410_target_data *t = &report.target;
+
+		LOG_INF("[%s] moving %u cm (E%u), stationary %u cm (E%u), OUT pin %d",
+			ld2410_target_state_str(t->state),
+			t->moving_distance_cm, t->moving_energy,
+			t->static_distance_cm, t->static_energy,
+			ld2410_out_pin_read(sensor));
+
+		/* One line per second is enough for a demo */
+		k_sleep(K_SECONDS(1));
 	}
 
 	return 0;

@@ -11,17 +11,15 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/sensor.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/sys/ring_buffer.h>
 #include <zephyr/logging/log.h>
 
 #include <ld2410/ld2410.h>
-#include <ld2410/ld2410_protocol.h>
+#include "ld2410_protocol.h"
 
 LOG_MODULE_REGISTER(ld2410, CONFIG_LD2410_LOG_LEVEL);
-
-/* ---------------------------------------------------------------------------
- * Internal structures
- * ---------------------------------------------------------------------------*/
 
 /** DT-derived configuration (const, per-instance) */
 struct ld2410_config {
@@ -32,31 +30,41 @@ struct ld2410_config {
 
 /** Runtime data (mutable, per-instance) */
 struct ld2410_data {
+	K_KERNEL_STACK_MEMBER(rx_stack, CONFIG_LD2410_THREAD_STACK_SIZE);
+
 	/* RX ring buffer fed by ISR */
 	struct ring_buf rx_ring;
 	uint8_t rx_ring_buf[CONFIG_LD2410_RX_BUF_SIZE];
+	atomic_t rx_dropped;
 
-	/* Parser */
+	/* Parser, used by the RX thread only */
 	struct ld2410_parser parser;
 
 	/* RX processing thread */
 	struct k_thread rx_thread;
-	K_KERNEL_STACK_MEMBER(rx_stack, CONFIG_LD2410_THREAD_STACK_SIZE);
-	struct k_sem rx_sem;  /* posted by ISR when data arrives */
+	struct k_sem rx_sem; /* posted by ISR when data arrives */
 
-	/* Command/response synchronisation */
-	struct k_sem cmd_sem; /* binary: protects command sequences */
-	struct k_sem ack_sem; /* posted when ACK frame received */
-	struct ld2410_raw_frame ack_frame;
+	/* Command/response synchronisation. The mutex is held for each
+	 * command, and from config_enable() to config_end() by cfg_owner.
+	 */
+	struct k_mutex lock;
+	k_tid_t cfg_owner;
+	struct k_msgq ack_q;
+	char ack_q_buf[2 * sizeof(struct ld2410_raw_frame)];
 
-	/* User data callback */
+	/* Latest report and user callback, shared with the RX thread */
+	struct k_spinlock frame_lock;
+	struct ld2410_frame latest;
+	int64_t latest_ms;
+	bool have_latest;
 	ld2410_data_cb_t data_cb;
 	void *data_cb_user;
+
+	/* Report taken by sensor_sample_fetch() */
+	struct ld2410_frame fetched;
 };
 
-/* ---------------------------------------------------------------------------
- * UART ISR callback
- * ---------------------------------------------------------------------------*/
+/* UART ISR callback */
 
 static void ld2410_uart_isr(const struct device *uart_dev, void *user_data)
 {
@@ -71,21 +79,52 @@ static void ld2410_uart_isr(const struct device *uart_dev, void *user_data)
 		uint8_t buf[32];
 		int len = uart_fifo_read(uart_dev, buf, sizeof(buf));
 
-		if (len > 0) {
-			ring_buf_put(&data->rx_ring, buf, len);
-			k_sem_give(&data->rx_sem);
+		if (len <= 0) {
+			break;
 		}
+
+		uint32_t stored = ring_buf_put(&data->rx_ring, buf, len);
+
+		if (stored < len) {
+			atomic_add(&data->rx_dropped, len - stored);
+		}
+		k_sem_give(&data->rx_sem);
 	}
 }
 
-/* ---------------------------------------------------------------------------
- * RX processing thread
- * ---------------------------------------------------------------------------*/
+/* RX processing thread */
+
+static void ld2410_handle_report(const struct device *dev,
+				 const struct ld2410_raw_frame *raw)
+{
+	struct ld2410_data *data = dev->data;
+	struct ld2410_frame parsed;
+	ld2410_data_cb_t cb;
+	void *cb_user;
+
+	if (ld2410_parse_data_frame(raw, &parsed) != 0) {
+		return;
+	}
+
+	K_SPINLOCK(&data->frame_lock) {
+		data->latest = parsed;
+		data->latest_ms = k_uptime_get();
+		data->have_latest = true;
+		cb = data->data_cb;
+		cb_user = data->data_cb_user;
+	}
+
+	if (cb) {
+		cb(&parsed, cb_user);
+	}
+}
 
 static void ld2410_rx_thread_fn(void *p1, void *p2, void *p3)
 {
 	const struct device *dev = p1;
 	struct ld2410_data *data = dev->data;
+	struct ld2410_raw_frame frame;
+	uint8_t byte;
 
 	ARG_UNUSED(p2);
 	ARG_UNUSED(p3);
@@ -93,63 +132,70 @@ static void ld2410_rx_thread_fn(void *p1, void *p2, void *p3)
 	while (true) {
 		k_sem_take(&data->rx_sem, K_FOREVER);
 
-		uint8_t byte;
+		atomic_val_t dropped = atomic_clear(&data->rx_dropped);
+
+		if (dropped) {
+			LOG_WRN("RX buffer full, %ld bytes dropped", (long)dropped);
+		}
 
 		while (ring_buf_get(&data->rx_ring, &byte, 1) == 1) {
-			struct ld2410_raw_frame frame;
-
-			if (ld2410_parser_feed(&data->parser, byte, &frame)) {
-				if (frame.type == LD2410_FRAME_ACK) {
-					/* Store ACK and wake command waiter */
-					memcpy(&data->ack_frame, &frame,
-					       sizeof(frame));
-					k_sem_give(&data->ack_sem);
-				} else if (frame.type == LD2410_FRAME_DATA) {
-					/* Parse and deliver to user */
-					if (data->data_cb) {
-						struct ld2410_frame parsed;
-
-						if (ld2410_parse_data_frame(
-							    &frame,
-							    &parsed) == 0) {
-							data->data_cb(
-								&parsed,
-								data->data_cb_user);
-						}
-					}
+			if (!ld2410_parser_feed(&data->parser, byte, &frame)) {
+				continue;
+			}
+			if (frame.type == LD2410_FRAME_ACK) {
+				if (k_msgq_put(&data->ack_q, &frame, K_NO_WAIT)) {
+					LOG_DBG("Unexpected ACK dropped");
 				}
+			} else {
+				ld2410_handle_report(dev, &frame);
 			}
 		}
 	}
 }
 
-/* ---------------------------------------------------------------------------
- * TX helper
- * ---------------------------------------------------------------------------*/
+/* Command helpers */
 
-static int ld2410_uart_send(const struct device *dev, const uint8_t *buf,
-			    size_t len)
+static bool ld2410_ack_matches(const struct ld2410_raw_frame *ack, uint16_t cmd_word)
 {
-	const struct ld2410_config *config = dev->config;
-
-	for (size_t i = 0; i < len; i++) {
-		uart_poll_out(config->uart_dev, buf[i]);
-	}
-
-	return 0;
+	return ack->payload_len >= 2 &&
+	       (ack->payload[0] | (ack->payload[1] << 8)) == LD2410_CMD_TO_ACK(cmd_word);
 }
 
-/* ---------------------------------------------------------------------------
- * Command helper — send command, wait for ACK
- * ---------------------------------------------------------------------------*/
+/* Send one command frame and wait for its ACK. Caller holds data->lock. */
+static int ld2410_send_once(const struct device *dev, const uint8_t *frame_buf,
+			    int frame_len, uint16_t cmd_word,
+			    struct ld2410_raw_frame *ack)
+{
+	const struct ld2410_config *config = dev->config;
+	struct ld2410_data *data = dev->data;
+	k_timepoint_t end = sys_timepoint_calc(K_MSEC(CONFIG_LD2410_CMD_TIMEOUT_MS));
 
+	/* Drop ACKs left over from an earlier command */
+	k_msgq_purge(&data->ack_q);
+
+	for (int i = 0; i < frame_len; i++) {
+		uart_poll_out(config->uart_dev, frame_buf[i]);
+	}
+
+	/* An ACK for another command is a late answer: keep waiting */
+	while (k_msgq_get(&data->ack_q, ack, sys_timepoint_timeout(end)) == 0) {
+		if (ld2410_ack_matches(ack, cmd_word)) {
+			return 0;
+		}
+		LOG_DBG("Ignoring ACK for another command");
+	}
+
+	return -ETIMEDOUT;
+}
+
+/* Send a command and return its ACK. Safe to call from any thread. */
 static int ld2410_send_cmd(const struct device *dev, uint16_t cmd_word,
 			   const uint8_t *cmd_data, size_t cmd_data_len,
-			   struct ld2410_raw_frame *ack_out)
+			   struct ld2410_raw_frame *ack)
 {
 	struct ld2410_data *data = dev->data;
 	uint8_t frame_buf[LD2410_MAX_CMD_FRAME_SIZE];
-
+	int ret = -ETIMEDOUT;
 	int frame_len = ld2410_build_cmd_frame(frame_buf, cmd_word,
 					       cmd_data, cmd_data_len);
 
@@ -157,37 +203,34 @@ static int ld2410_send_cmd(const struct device *dev, uint16_t cmd_word,
 		return frame_len;
 	}
 
-	/* Reset ACK semaphore (drain any stale signals) */
-	k_sem_reset(&data->ack_sem);
+	k_mutex_lock(&data->lock, K_FOREVER);
 
-	/* Transmit */
-	ld2410_uart_send(dev, frame_buf, frame_len);
+	/* The sensor misses a command now and then while it is busy sending
+	 * a report, so a command without an answer is sent again.
+	 */
+	for (int attempt = 0; attempt <= CONFIG_LD2410_CMD_RETRIES; attempt++) {
+		ret = ld2410_send_once(dev, frame_buf, frame_len, cmd_word, ack);
+		if (ret == 0) {
+			break;
+		}
+		LOG_DBG("No ACK to cmd 0x%04X (attempt %d)", cmd_word, attempt + 1);
+	}
 
-	LOG_DBG("Sent cmd 0x%04X (%d bytes)", cmd_word, frame_len);
-
-	/* Wait for ACK */
-	int ret = k_sem_take(&data->ack_sem,
-			     K_MSEC(CONFIG_LD2410_CMD_TIMEOUT_MS));
+	k_mutex_unlock(&data->lock);
 
 	if (ret) {
 		LOG_ERR("Timeout waiting for ACK to cmd 0x%04X", cmd_word);
-		return -ETIMEDOUT;
 	}
 
-	if (ack_out) {
-		memcpy(ack_out, &data->ack_frame, sizeof(*ack_out));
-	}
-
-	return 0;
+	return ret;
 }
 
-/**
- * Send a simple command (no value) and check ACK status.
- */
-static int ld2410_simple_cmd(const struct device *dev, uint16_t cmd_word)
+/* Send a command and check the status word of its ACK. */
+static int ld2410_status_cmd(const struct device *dev, uint16_t cmd_word,
+			     const uint8_t *cmd_data, size_t cmd_data_len)
 {
 	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, cmd_word, NULL, 0, &ack);
+	int ret = ld2410_send_cmd(dev, cmd_word, cmd_data, cmd_data_len, &ack);
 
 	if (ret) {
 		return ret;
@@ -196,113 +239,122 @@ static int ld2410_simple_cmd(const struct device *dev, uint16_t cmd_word)
 	return ld2410_parse_ack_status(&ack, cmd_word);
 }
 
-/* ---------------------------------------------------------------------------
- * Device init
- * ---------------------------------------------------------------------------*/
-
-static int ld2410_init_fn(const struct device *dev)
-{
-	const struct ld2410_config *config = dev->config;
-	struct ld2410_data *data = dev->data;
-
-	if (!device_is_ready(config->uart_dev)) {
-		LOG_ERR("UART device not ready");
-		return -ENODEV;
-	}
-
-	/* Initialise ring buffer */
-	ring_buf_init(&data->rx_ring, sizeof(data->rx_ring_buf),
-		      data->rx_ring_buf);
-
-	/* Initialise parser */
-	ld2410_parser_init(&data->parser);
-
-	/* Initialise semaphores */
-	k_sem_init(&data->rx_sem, 0, K_SEM_MAX_LIMIT);
-	k_sem_init(&data->cmd_sem, 1, 1);  /* binary mutex */
-	k_sem_init(&data->ack_sem, 0, 1);
-
-	/* Start RX thread */
-	k_thread_create(&data->rx_thread, data->rx_stack,
-			CONFIG_LD2410_THREAD_STACK_SIZE,
-			ld2410_rx_thread_fn, (void *)dev, NULL, NULL,
-			CONFIG_LD2410_THREAD_PRIORITY, 0, K_NO_WAIT);
-	k_thread_name_set(&data->rx_thread, dev->name);
-
-	/* Configure UART ISR — pass the ld2410 device as user_data */
-	uart_irq_callback_user_data_set(config->uart_dev, ld2410_uart_isr,
-					(void *)dev);
-	uart_irq_rx_enable(config->uart_dev);
-
-	/* Auto-configure OUT GPIO if specified in devicetree */
-	if (config->has_out_gpio) {
-		if (!gpio_is_ready_dt(&config->out_gpio)) {
-			LOG_ERR("OUT GPIO device not ready");
-			return -ENODEV;
-		}
-		int ret = gpio_pin_configure_dt(&config->out_gpio, GPIO_INPUT);
-		if (ret) {
-			LOG_ERR("Failed to configure OUT GPIO: %d", ret);
-			return ret;
-		}
-	}
-
-	LOG_INF("LD2410 driver initialized");
-
-	return 0;
-}
-
-/* ---------------------------------------------------------------------------
- * Public API — Callback
- * ---------------------------------------------------------------------------*/
+/* Public API: callback and latest report */
 
 int ld2410_register_callback(const struct device *dev, ld2410_data_cb_t cb,
 			     void *user_data)
 {
 	struct ld2410_data *data = dev->data;
 
-	data->data_cb = cb;
-	data->data_cb_user = user_data;
+	K_SPINLOCK(&data->frame_lock) {
+		data->data_cb = cb;
+		data->data_cb_user = user_data;
+	}
 
 	return 0;
 }
 
-/* ---------------------------------------------------------------------------
- * Public API — Configuration commands
- * ---------------------------------------------------------------------------*/
+int ld2410_get_latest_frame(const struct device *dev, struct ld2410_frame *frame)
+{
+	struct ld2410_data *data = dev->data;
+	int ret = -ENODATA;
+
+	if (!frame) {
+		return -EINVAL;
+	}
+
+	K_SPINLOCK(&data->frame_lock) {
+		if (data->have_latest &&
+		    k_uptime_get() - data->latest_ms <= CONFIG_LD2410_REPORT_TIMEOUT_MS) {
+			*frame = data->latest;
+			ret = 0;
+		}
+	}
+
+	return ret;
+}
+
+/* Public API: configuration session */
 
 int ld2410_config_enable(const struct device *dev)
 {
 	struct ld2410_data *data = dev->data;
+	static const uint8_t val[2] = { 0x01, 0x00 }; /* 0x0001 LE */
+	int ret;
 
-	k_sem_take(&data->cmd_sem, K_FOREVER);
+	k_mutex_lock(&data->lock, K_FOREVER);
 
-	uint8_t val[2] = { 0x01, 0x00 }; /* 0x0001 LE */
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_ENABLE_CONFIG, val, 2, &ack);
+	if (data->cfg_owner == k_current_get()) {
+		k_mutex_unlock(&data->lock);
+		return -EALREADY;
+	}
 
+	ret = ld2410_status_cmd(dev, LD2410_CMD_ENABLE_CONFIG, val, sizeof(val));
 	if (ret) {
-		k_sem_give(&data->cmd_sem);
+		k_mutex_unlock(&data->lock);
 		return ret;
 	}
 
-	ret = ld2410_parse_ack_status(&ack, LD2410_CMD_ENABLE_CONFIG);
-	if (ret) {
-		k_sem_give(&data->cmd_sem);
-	}
+	/* The mutex stays locked while this thread is in config mode */
+	data->cfg_owner = k_current_get();
 
-	/* cmd_sem stays taken while in config mode */
-	return ret;
+	return 0;
 }
 
 int ld2410_config_end(const struct device *dev)
 {
 	struct ld2410_data *data = dev->data;
-	int ret = ld2410_simple_cmd(dev, LD2410_CMD_END_CONFIG);
+	int ret;
 
-	k_sem_give(&data->cmd_sem);
+	if (data->cfg_owner != k_current_get()) {
+		return -EPERM;
+	}
+
+	ret = ld2410_status_cmd(dev, LD2410_CMD_END_CONFIG, NULL, 0);
+
+	data->cfg_owner = NULL;
+	k_mutex_unlock(&data->lock);
 
 	return ret;
+}
+
+int ld2410_configure(const struct device *dev,
+		     int (*config_fn)(const struct device *dev, void *user_data),
+		     void *user_data)
+{
+	struct ld2410_data *data = dev->data;
+	int end_ret = 0;
+	int ret;
+
+	if (!config_fn) {
+		return -EINVAL;
+	}
+
+	ret = ld2410_config_enable(dev);
+	if (ret) {
+		return ret;
+	}
+
+	ret = config_fn(dev, user_data);
+
+	/* A restart inside config_fn has already ended the session */
+	if (data->cfg_owner == k_current_get()) {
+		end_ret = ld2410_config_end(dev);
+	}
+
+	return ret ? ret : end_ret;
+}
+
+/* Public API: configuration commands */
+
+static void ld2410_put_param(uint8_t *buf, uint16_t word, uint32_t value)
+{
+	buf[0] = (uint8_t)(word & 0xFF);
+	buf[1] = (uint8_t)(word >> 8);
+	buf[2] = (uint8_t)(value & 0xFF);
+	buf[3] = (uint8_t)((value >> 8) & 0xFF);
+	buf[4] = (uint8_t)((value >> 16) & 0xFF);
+	buf[5] = (uint8_t)((value >> 24) & 0xFF);
 }
 
 int ld2410_set_max_gate_and_duration(const struct device *dev,
@@ -310,43 +362,31 @@ int ld2410_set_max_gate_and_duration(const struct device *dev,
 				     uint8_t max_static_gate,
 				     uint16_t no_one_duration_s)
 {
-	uint8_t cmd_val[18];
+	uint8_t val[18];
 
-	cmd_val[0] = 0x00; cmd_val[1] = 0x00; /* param word 0x0000 */
-	cmd_val[2] = max_moving_gate;
-	cmd_val[3] = 0x00; cmd_val[4] = 0x00; cmd_val[5] = 0x00;
-
-	cmd_val[6] = 0x01; cmd_val[7] = 0x00; /* param word 0x0001 */
-	cmd_val[8] = max_static_gate;
-	cmd_val[9] = 0x00; cmd_val[10] = 0x00; cmd_val[11] = 0x00;
-
-	cmd_val[12] = 0x02; cmd_val[13] = 0x00; /* param word 0x0002 */
-	cmd_val[14] = (uint8_t)(no_one_duration_s & 0xFF);
-	cmd_val[15] = (uint8_t)((no_one_duration_s >> 8) & 0xFF);
-	cmd_val[16] = 0x00; cmd_val[17] = 0x00;
-
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_SET_MAX_GATE,
-				  cmd_val, sizeof(cmd_val), &ack);
-
-	if (ret) {
-		return ret;
+	if (max_moving_gate < 2 || max_moving_gate >= LD2410_MAX_GATES ||
+	    max_static_gate < 2 || max_static_gate >= LD2410_MAX_GATES) {
+		return -EINVAL;
 	}
 
-	return ld2410_parse_ack_status(&ack, LD2410_CMD_SET_MAX_GATE);
+	ld2410_put_param(&val[0], LD2410_PARAM_MAX_MOVING_GATE, max_moving_gate);
+	ld2410_put_param(&val[6], LD2410_PARAM_MAX_STATIC_GATE, max_static_gate);
+	ld2410_put_param(&val[12], LD2410_PARAM_NO_ONE_DURATION, no_one_duration_s);
+
+	return ld2410_status_cmd(dev, LD2410_CMD_SET_MAX_GATE, val, sizeof(val));
 }
 
 int ld2410_read_config(const struct device *dev,
 		       struct ld2410_config_params *params)
 {
+	struct ld2410_raw_frame ack;
+	int ret;
+
 	if (!params) {
 		return -EINVAL;
 	}
 
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_READ_PARAMS,
-				  NULL, 0, &ack);
-
+	ret = ld2410_send_cmd(dev, LD2410_CMD_READ_PARAMS, NULL, 0, &ack);
 	if (ret) {
 		return ret;
 	}
@@ -356,55 +396,43 @@ int ld2410_read_config(const struct device *dev,
 
 int ld2410_engineering_mode_enable(const struct device *dev)
 {
-	return ld2410_simple_cmd(dev, LD2410_CMD_ENABLE_ENGINEERING);
+	return ld2410_status_cmd(dev, LD2410_CMD_ENABLE_ENGINEERING, NULL, 0);
 }
 
 int ld2410_engineering_mode_disable(const struct device *dev)
 {
-	return ld2410_simple_cmd(dev, LD2410_CMD_DISABLE_ENGINEERING);
+	return ld2410_status_cmd(dev, LD2410_CMD_DISABLE_ENGINEERING, NULL, 0);
 }
 
 int ld2410_set_gate_sensitivity(const struct device *dev, uint16_t gate,
 				uint8_t moving_sensitivity,
 				uint8_t static_sensitivity)
 {
-	uint8_t cmd_val[18];
+	uint8_t val[18];
 
-	cmd_val[0] = 0x00; cmd_val[1] = 0x00; /* param word 0x0000 */
-	cmd_val[2] = (uint8_t)(gate & 0xFF);
-	cmd_val[3] = (uint8_t)((gate >> 8) & 0xFF);
-	cmd_val[4] = 0x00; cmd_val[5] = 0x00;
-
-	cmd_val[6] = 0x01; cmd_val[7] = 0x00; /* param word 0x0001 */
-	cmd_val[8] = moving_sensitivity;
-	cmd_val[9] = 0x00; cmd_val[10] = 0x00; cmd_val[11] = 0x00;
-
-	cmd_val[12] = 0x02; cmd_val[13] = 0x00; /* param word 0x0002 */
-	cmd_val[14] = static_sensitivity;
-	cmd_val[15] = 0x00; cmd_val[16] = 0x00; cmd_val[17] = 0x00;
-
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_SET_GATE_SENS,
-				  cmd_val, sizeof(cmd_val), &ack);
-
-	if (ret) {
-		return ret;
+	if ((gate >= LD2410_MAX_GATES && gate != LD2410_ALL_GATES) ||
+	    moving_sensitivity > 100 || static_sensitivity > 100) {
+		return -EINVAL;
 	}
 
-	return ld2410_parse_ack_status(&ack, LD2410_CMD_SET_GATE_SENS);
+	ld2410_put_param(&val[0], LD2410_PARAM_GATE_INDEX, gate);
+	ld2410_put_param(&val[6], LD2410_PARAM_MOVING_SENS, moving_sensitivity);
+	ld2410_put_param(&val[12], LD2410_PARAM_STATIC_SENS, static_sensitivity);
+
+	return ld2410_status_cmd(dev, LD2410_CMD_SET_GATE_SENS, val, sizeof(val));
 }
 
 int ld2410_read_firmware_version(const struct device *dev,
 				 struct ld2410_firmware_version *ver)
 {
+	struct ld2410_raw_frame ack;
+	int ret;
+
 	if (!ver) {
 		return -EINVAL;
 	}
 
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_READ_FIRMWARE,
-				  NULL, 0, &ack);
-
+	ret = ld2410_send_cmd(dev, LD2410_CMD_READ_FIRMWARE, NULL, 0, &ack);
 	if (ret) {
 		return ret;
 	}
@@ -415,52 +443,52 @@ int ld2410_read_firmware_version(const struct device *dev,
 int ld2410_set_baud_rate(const struct device *dev, enum ld2410_baud_rate baud)
 {
 	uint8_t val[2] = { (uint8_t)(baud & 0xFF), (uint8_t)((baud >> 8) & 0xFF) };
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_SET_BAUD_RATE,
-				  val, 2, &ack);
 
-	if (ret) {
-		return ret;
+	if (ld2410_baud_rate_to_bps(baud) == 0) {
+		return -EINVAL;
 	}
 
-	return ld2410_parse_ack_status(&ack, LD2410_CMD_SET_BAUD_RATE);
+	return ld2410_status_cmd(dev, LD2410_CMD_SET_BAUD_RATE, val, sizeof(val));
 }
 
 int ld2410_factory_reset(const struct device *dev)
 {
-	return ld2410_simple_cmd(dev, LD2410_CMD_FACTORY_RESET);
+	return ld2410_status_cmd(dev, LD2410_CMD_FACTORY_RESET, NULL, 0);
 }
 
 int ld2410_restart(const struct device *dev)
 {
-	return ld2410_simple_cmd(dev, LD2410_CMD_RESTART);
+	struct ld2410_data *data = dev->data;
+	int ret = ld2410_status_cmd(dev, LD2410_CMD_RESTART, NULL, 0);
+
+	/* The sensor leaves config mode when it restarts */
+	if (ret == 0 && data->cfg_owner == k_current_get()) {
+		data->cfg_owner = NULL;
+		k_mutex_unlock(&data->lock);
+	}
+
+	return ret;
 }
 
 int ld2410_bluetooth_set(const struct device *dev, bool enable)
 {
 	uint8_t val[2] = { enable ? 0x01 : 0x00, 0x00 };
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_BLUETOOTH_SET,
-				  val, 2, &ack);
 
-	if (ret) {
-		return ret;
-	}
-
-	return ld2410_parse_ack_status(&ack, LD2410_CMD_BLUETOOTH_SET);
+	return ld2410_status_cmd(dev, LD2410_CMD_BLUETOOTH_SET, val, sizeof(val));
 }
 
 int ld2410_get_mac_address(const struct device *dev,
 			   struct ld2410_mac_addr *mac)
 {
+	static const uint8_t val[2] = { 0x01, 0x00 }; /* 0x0001 */
+	struct ld2410_raw_frame ack;
+	int ret;
+
 	if (!mac) {
 		return -EINVAL;
 	}
 
-	uint8_t val[2] = { 0x01, 0x00 }; /* 0x0001 */
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_GET_MAC, val, 2, &ack);
-
+	ret = ld2410_send_cmd(dev, LD2410_CMD_GET_MAC, val, sizeof(val), &ack);
 	if (ret) {
 		return ret;
 	}
@@ -471,100 +499,58 @@ int ld2410_get_mac_address(const struct device *dev,
 int ld2410_bluetooth_authenticate(const struct device *dev,
 				  const char *password)
 {
-	if (!password) {
-		return -EINVAL;
-	}
-
-	size_t pw_len = strlen(password);
-
-	if (pw_len != 6) {
-		return -EINVAL;
-	}
-
-	uint8_t val[6];
-
-	for (int i = 0; i < 6; i += 2) {
-		val[i]     = password[i];
-		val[i + 1] = password[i + 1];
-	}
-
 	struct ld2410_raw_frame ack;
 
-	/* Note: ACK comes via Bluetooth, not serial — this may timeout */
+	if (!password || strlen(password) != 6) {
+		return -EINVAL;
+	}
+
+	/* Note: the ACK comes via Bluetooth, not serial, so this may time out */
 	return ld2410_send_cmd(dev, LD2410_CMD_BT_AUTHENTICATE,
-			       val, sizeof(val), &ack);
+			       (const uint8_t *)password, 6, &ack);
 }
 
 int ld2410_bluetooth_set_password(const struct device *dev,
 				  const char *password)
 {
-	if (!password) {
+	if (!password || strlen(password) != 6) {
 		return -EINVAL;
 	}
 
-	size_t pw_len = strlen(password);
-
-	if (pw_len != 6) {
-		return -EINVAL;
-	}
-
-	uint8_t val[6];
-
-	for (int i = 0; i < 6; i += 2) {
-		val[i]     = password[i];
-		val[i + 1] = password[i + 1];
-	}
-
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_BT_SET_PASSWORD,
-				  val, sizeof(val), &ack);
-
-	if (ret) {
-		return ret;
-	}
-
-	return ld2410_parse_ack_status(&ack, LD2410_CMD_BT_SET_PASSWORD);
+	return ld2410_status_cmd(dev, LD2410_CMD_BT_SET_PASSWORD,
+				 (const uint8_t *)password, 6);
 }
 
 int ld2410_set_distance_resolution(const struct device *dev,
 				   enum ld2410_distance_resolution resolution)
 {
-	uint8_t val[2] = {
-		(uint8_t)(resolution & 0xFF),
-		(uint8_t)((resolution >> 8) & 0xFF)
-	};
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_SET_RESOLUTION,
-				  val, 2, &ack);
+	uint8_t val[2] = { (uint8_t)(resolution & 0xFF), 0x00 };
 
-	if (ret) {
-		return ret;
+	if (resolution != LD2410_RESOLUTION_0_75M &&
+	    resolution != LD2410_RESOLUTION_0_20M) {
+		return -EINVAL;
 	}
 
-	return ld2410_parse_ack_status(&ack, LD2410_CMD_SET_RESOLUTION);
+	return ld2410_status_cmd(dev, LD2410_CMD_SET_RESOLUTION, val, sizeof(val));
 }
 
 int ld2410_get_distance_resolution(const struct device *dev,
 				   enum ld2410_distance_resolution *resolution)
 {
+	struct ld2410_raw_frame ack;
+	int ret;
+
 	if (!resolution) {
 		return -EINVAL;
 	}
 
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_GET_RESOLUTION,
-				  NULL, 0, &ack);
-
+	ret = ld2410_send_cmd(dev, LD2410_CMD_GET_RESOLUTION, NULL, 0, &ack);
 	if (ret) {
 		return ret;
 	}
 
 	return ld2410_parse_distance_resolution(&ack, resolution);
 }
-
-/* ---------------------------------------------------------------------------
- * Public API — Auxiliary control (LD2410B/C)
- * ---------------------------------------------------------------------------*/
 
 int ld2410_set_aux_control(const struct device *dev,
 			   const struct ld2410_aux_control *cfg)
@@ -577,29 +563,23 @@ int ld2410_set_aux_control(const struct device *dev,
 		(uint8_t)cfg->light_mode,
 		cfg->light_threshold,
 		(uint8_t)cfg->out_polarity,
-		0x00  /* reserved */
+		0x00 /* reserved */
 	};
 
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_SET_AUX_CONTROL,
-				  val, sizeof(val), &ack);
-	if (ret) {
-		return ret;
-	}
-
-	return ld2410_parse_ack_status(&ack, LD2410_CMD_SET_AUX_CONTROL);
+	return ld2410_status_cmd(dev, LD2410_CMD_SET_AUX_CONTROL, val, sizeof(val));
 }
 
 int ld2410_get_aux_control(const struct device *dev,
 			   struct ld2410_aux_control *cfg)
 {
+	struct ld2410_raw_frame ack;
+	int ret;
+
 	if (!cfg) {
 		return -EINVAL;
 	}
 
-	struct ld2410_raw_frame ack;
-	int ret = ld2410_send_cmd(dev, LD2410_CMD_GET_AUX_CONTROL,
-				  NULL, 0, &ack);
+	ret = ld2410_send_cmd(dev, LD2410_CMD_GET_AUX_CONTROL, NULL, 0, &ack);
 	if (ret) {
 		return ret;
 	}
@@ -607,30 +587,52 @@ int ld2410_get_aux_control(const struct device *dev,
 	return ld2410_parse_aux_control(&ack, cfg);
 }
 
-/* ---------------------------------------------------------------------------
- * Convenience
- * ---------------------------------------------------------------------------*/
+/* Public API: host UART */
 
-int ld2410_configure(const struct device *dev,
-		     int (*config_fn)(const struct device *dev, void *user_data),
-		     void *user_data)
+uint32_t ld2410_baud_rate_to_bps(enum ld2410_baud_rate baud)
 {
-	int ret = ld2410_config_enable(dev);
+	static const uint32_t bps[] = {
+		[LD2410_BAUD_9600] = 9600,     [LD2410_BAUD_19200] = 19200,
+		[LD2410_BAUD_38400] = 38400,   [LD2410_BAUD_57600] = 57600,
+		[LD2410_BAUD_115200] = 115200, [LD2410_BAUD_230400] = 230400,
+		[LD2410_BAUD_256000] = 256000, [LD2410_BAUD_460800] = 460800,
+	};
 
-	if (ret) {
-		return ret;
+	if ((unsigned int)baud >= ARRAY_SIZE(bps)) {
+		return 0;
 	}
 
-	ret = config_fn(dev, user_data);
-
-	int end_ret = ld2410_config_end(dev);
-
-	return ret ? ret : end_ret;
+	return bps[baud];
 }
 
-/* ---------------------------------------------------------------------------
- * Public API — OUT pin (hardware presence GPIO)
- * ---------------------------------------------------------------------------*/
+int ld2410_set_host_baud_rate(const struct device *dev, uint32_t bps)
+{
+#ifdef CONFIG_UART_USE_RUNTIME_CONFIGURE
+	const struct ld2410_config *config = dev->config;
+	struct ld2410_data *data = dev->data;
+	struct uart_config cfg;
+	int ret;
+
+	k_mutex_lock(&data->lock, K_FOREVER);
+
+	ret = uart_config_get(config->uart_dev, &cfg);
+	if (ret == 0) {
+		cfg.baudrate = bps;
+		ret = uart_configure(config->uart_dev, &cfg);
+	}
+
+	k_mutex_unlock(&data->lock);
+
+	return (ret == -ENOSYS) ? -ENOTSUP : ret;
+#else
+	ARG_UNUSED(dev);
+	ARG_UNUSED(bps);
+
+	return -ENOTSUP;
+#endif
+}
+
+/* Public API: OUT pin (hardware presence GPIO) */
 
 int ld2410_out_pin_read(const struct device *dev)
 {
@@ -648,6 +650,7 @@ int ld2410_out_pin_set_interrupt(const struct device *dev,
 				 gpio_callback_handler_t handler)
 {
 	const struct ld2410_config *config = dev->config;
+	int ret;
 
 	if (!cb || !handler) {
 		return -EINVAL;
@@ -655,13 +658,6 @@ int ld2410_out_pin_set_interrupt(const struct device *dev,
 
 	if (!config->has_out_gpio) {
 		return -ENOTSUP;
-	}
-
-	int ret = gpio_pin_interrupt_configure_dt(&config->out_gpio,
-						  GPIO_INT_EDGE_BOTH);
-	if (ret) {
-		LOG_ERR("Failed to configure OUT pin interrupt: %d", ret);
-		return ret;
 	}
 
 	gpio_init_callback(cb, handler, BIT(config->out_gpio.pin));
@@ -672,26 +668,136 @@ int ld2410_out_pin_set_interrupt(const struct device *dev,
 		return ret;
 	}
 
-	LOG_INF("OUT pin interrupt enabled");
+	ret = gpio_pin_interrupt_configure_dt(&config->out_gpio,
+					      GPIO_INT_EDGE_BOTH);
+	if (ret) {
+		LOG_ERR("Failed to configure OUT pin interrupt: %d", ret);
+		gpio_remove_callback(config->out_gpio.port, cb);
+		return ret;
+	}
 
 	return 0;
 }
 
-/* ---------------------------------------------------------------------------
- * Device instantiation
- * ---------------------------------------------------------------------------*/
+/* Zephyr sensor API */
 
-#define LD2410_INIT(inst)                                                        \
-	static const struct ld2410_config ld2410_config_##inst = {               \
-		.uart_dev = DEVICE_DT_GET(DT_INST_BUS(inst)),                   \
-		.out_gpio = GPIO_DT_SPEC_INST_GET_OR(inst, out_gpios, {0}),     \
-		.has_out_gpio = DT_INST_NODE_HAS_PROP(inst, out_gpios),         \
-	};                                                                       \
-                                                                                 \
-	static struct ld2410_data ld2410_data_##inst;                            \
-                                                                                 \
-	DEVICE_DT_INST_DEFINE(inst, ld2410_init_fn, NULL,                        \
-			      &ld2410_data_##inst, &ld2410_config_##inst,        \
-			      POST_KERNEL, CONFIG_LD2410_INIT_PRIORITY, NULL);
+static int ld2410_sample_fetch(const struct device *dev, enum sensor_channel chan)
+{
+	struct ld2410_data *data = dev->data;
+
+	ARG_UNUSED(chan);
+
+	return ld2410_get_latest_frame(dev, &data->fetched);
+}
+
+static void ld2410_cm_to_value(uint16_t cm, struct sensor_value *val)
+{
+	val->val1 = cm / 100;
+	val->val2 = (cm % 100) * 10000;
+}
+
+static int ld2410_channel_get(const struct device *dev, enum sensor_channel chan,
+			      struct sensor_value *val)
+{
+	struct ld2410_data *data = dev->data;
+	const struct ld2410_target_data *t = &data->fetched.target;
+
+	val->val2 = 0;
+
+	switch ((int)chan) {
+	case SENSOR_CHAN_PROX:
+		val->val1 = (t->state != LD2410_TARGET_NONE) ? 1 : 0;
+		break;
+	case SENSOR_CHAN_DISTANCE:
+		ld2410_cm_to_value(t->detection_distance_cm, val);
+		break;
+	case LD2410_CHAN_TARGET_STATE:
+		val->val1 = t->state;
+		break;
+	case LD2410_CHAN_MOVING_DISTANCE:
+		ld2410_cm_to_value(t->moving_distance_cm, val);
+		break;
+	case LD2410_CHAN_MOVING_ENERGY:
+		val->val1 = t->moving_energy;
+		break;
+	case LD2410_CHAN_STATIC_DISTANCE:
+		ld2410_cm_to_value(t->static_distance_cm, val);
+		break;
+	case LD2410_CHAN_STATIC_ENERGY:
+		val->val1 = t->static_energy;
+		break;
+	default:
+		return -ENOTSUP;
+	}
+
+	return 0;
+}
+
+static DEVICE_API(sensor, ld2410_sensor_api) = {
+	.sample_fetch = ld2410_sample_fetch,
+	.channel_get = ld2410_channel_get,
+};
+
+/* Device init */
+
+static int ld2410_init(const struct device *dev)
+{
+	const struct ld2410_config *config = dev->config;
+	struct ld2410_data *data = dev->data;
+	int ret;
+
+	if (!device_is_ready(config->uart_dev)) {
+		LOG_ERR("UART device not ready");
+		return -ENODEV;
+	}
+
+	if (config->has_out_gpio) {
+		if (!gpio_is_ready_dt(&config->out_gpio)) {
+			LOG_ERR("OUT GPIO device not ready");
+			return -ENODEV;
+		}
+		ret = gpio_pin_configure_dt(&config->out_gpio, GPIO_INPUT);
+		if (ret) {
+			LOG_ERR("Failed to configure OUT GPIO: %d", ret);
+			return ret;
+		}
+	}
+
+	ring_buf_init(&data->rx_ring, sizeof(data->rx_ring_buf), data->rx_ring_buf);
+	ld2410_parser_init(&data->parser);
+	k_sem_init(&data->rx_sem, 0, 1);
+	k_mutex_init(&data->lock);
+	k_msgq_init(&data->ack_q, data->ack_q_buf, sizeof(struct ld2410_raw_frame), 2);
+
+	k_thread_create(&data->rx_thread, data->rx_stack,
+			CONFIG_LD2410_THREAD_STACK_SIZE,
+			ld2410_rx_thread_fn, (void *)dev, NULL, NULL,
+			CONFIG_LD2410_THREAD_PRIORITY, 0, K_NO_WAIT);
+	k_thread_name_set(&data->rx_thread, dev->name);
+
+	ret = uart_irq_callback_user_data_set(config->uart_dev, ld2410_uart_isr,
+					      (void *)dev);
+	if (ret) {
+		LOG_ERR("UART does not support the interrupt-driven API: %d", ret);
+		return ret;
+	}
+	uart_irq_rx_enable(config->uart_dev);
+
+	return 0;
+}
+
+#define LD2410_INIT(inst)                                                         \
+	static const struct ld2410_config ld2410_config_##inst = {                \
+		.uart_dev = DEVICE_DT_GET(DT_INST_BUS(inst)),                     \
+		.out_gpio = GPIO_DT_SPEC_INST_GET_OR(inst, out_gpios, {0}),       \
+		.has_out_gpio = DT_INST_NODE_HAS_PROP(inst, out_gpios),           \
+	};                                                                        \
+										  \
+	static struct ld2410_data ld2410_data_##inst;                             \
+										  \
+	SENSOR_DEVICE_DT_INST_DEFINE(inst, ld2410_init, NULL,                     \
+				     &ld2410_data_##inst, &ld2410_config_##inst,  \
+				     POST_KERNEL, CONFIG_LD2410_INIT_PRIORITY,    \
+				     &ld2410_sensor_api);
 
 DT_INST_FOREACH_STATUS_OKAY(LD2410_INIT)

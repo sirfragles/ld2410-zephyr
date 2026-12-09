@@ -8,44 +8,11 @@
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/logging/log.h>
 
-#include <ld2410/ld2410_protocol.h>
+#include "ld2410_protocol.h"
 
 LOG_MODULE_DECLARE(ld2410, CONFIG_LD2410_LOG_LEVEL);
 
-/* ---------------------------------------------------------------------------
- * Helpers
- * ---------------------------------------------------------------------------*/
-
-static inline void put_le16(uint8_t *buf, uint16_t val)
-{
-	buf[0] = (uint8_t)(val & 0xFF);
-	buf[1] = (uint8_t)((val >> 8) & 0xFF);
-}
-
-static inline void put_le32(uint8_t *buf, uint32_t val)
-{
-	buf[0] = (uint8_t)(val & 0xFF);
-	buf[1] = (uint8_t)((val >> 8) & 0xFF);
-	buf[2] = (uint8_t)((val >> 16) & 0xFF);
-	buf[3] = (uint8_t)((val >> 24) & 0xFF);
-}
-
-static inline uint16_t get_le16(const uint8_t *buf)
-{
-	return (uint16_t)buf[0] | ((uint16_t)buf[1] << 8);
-}
-
-static inline uint32_t get_le32(const uint8_t *buf)
-{
-	return (uint32_t)buf[0] |
-	       ((uint32_t)buf[1] << 8) |
-	       ((uint32_t)buf[2] << 16) |
-	       ((uint32_t)buf[3] << 24);
-}
-
-/* ---------------------------------------------------------------------------
- * Frame builder
- * ---------------------------------------------------------------------------*/
+/* Frame builder */
 
 int ld2410_build_cmd_frame(uint8_t *buf, uint16_t cmd_word,
 			   const uint8_t *data, size_t data_len)
@@ -70,11 +37,11 @@ int ld2410_build_cmd_frame(uint8_t *buf, uint16_t cmd_word,
 	buf[pos++] = LD2410_CMD_FRAME_HEADER_3;
 
 	/* Intra-frame data length (2 bytes LE) */
-	put_le16(&buf[pos], intra_len);
+	sys_put_le16(intra_len, &buf[pos]);
 	pos += 2;
 
 	/* Command word (2 bytes LE) */
-	put_le16(&buf[pos], cmd_word);
+	sys_put_le16(cmd_word, &buf[pos]);
 	pos += 2;
 
 	/* Command value */
@@ -92,9 +59,7 @@ int ld2410_build_cmd_frame(uint8_t *buf, uint16_t cmd_word,
 	return (int)pos;
 }
 
-/* ---------------------------------------------------------------------------
- * Parser — byte-by-byte state machine
- * ---------------------------------------------------------------------------*/
+/* Parser — byte-by-byte state machine */
 
 static const uint8_t cmd_header[] = {
 	LD2410_CMD_FRAME_HEADER_0, LD2410_CMD_FRAME_HEADER_1,
@@ -119,61 +84,71 @@ void ld2410_parser_init(struct ld2410_parser *parser)
 	parser->state = LD2410_PARSE_HEADER;
 }
 
-bool ld2410_parser_feed(struct ld2410_parser *parser, uint8_t byte,
+/* Back to header search, keeping the bytes of the broken frame for replay. */
+static void parser_fail(struct ld2410_parser *parser)
+{
+	parser->state = LD2410_PARSE_HEADER;
+	parser->header_idx = 0;
+	parser->resync = true;
+}
+
+static void parser_header(struct ld2410_parser *parser, uint8_t byte)
+{
+	const uint8_t *header = (parser->frame_type == LD2410_FRAME_ACK) ?
+				cmd_header : data_header;
+
+	if (parser->header_idx > 0 && byte == header[parser->header_idx]) {
+		parser->header_idx++;
+		if (parser->header_idx == 4) {
+			parser->state = LD2410_PARSE_LENGTH;
+			parser->header_idx = 0;
+			parser->payload_idx = 0;
+			parser->raw_len = 0;
+		}
+		return;
+	}
+
+	/* Not a continuation: this byte may itself start a header. */
+	if (byte == cmd_header[0]) {
+		parser->frame_type = LD2410_FRAME_ACK;
+		parser->header_idx = 1;
+	} else if (byte == data_header[0]) {
+		parser->frame_type = LD2410_FRAME_DATA;
+		parser->header_idx = 1;
+	} else {
+		parser->header_idx = 0;
+	}
+}
+
+/* One step of the state machine. Sets parser->resync when a frame breaks. */
+static bool parser_step(struct ld2410_parser *parser, uint8_t byte,
 			struct ld2410_raw_frame *frame)
 {
-	switch (parser->state) {
-	case LD2410_PARSE_HEADER:
-		/* Try to match either command or data header */
-		if (byte == cmd_header[parser->header_idx]) {
-			parser->header_idx++;
-			if (parser->header_idx == 4) {
-				parser->frame_type = LD2410_FRAME_ACK;
-				parser->state = LD2410_PARSE_LENGTH;
-				parser->header_idx = 0;
-				parser->payload_idx = 0;
-			}
-		} else if (byte == data_header[parser->header_idx]) {
-			parser->header_idx++;
-			if (parser->header_idx == 4) {
-				parser->frame_type = LD2410_FRAME_DATA;
-				parser->state = LD2410_PARSE_LENGTH;
-				parser->header_idx = 0;
-				parser->payload_idx = 0;
-			}
-		} else {
-			/* Reset: check if this byte could start a new header */
-			parser->header_idx = 0;
-			if (byte == cmd_header[0] || byte == data_header[0]) {
-				if (byte == cmd_header[0] && byte == data_header[0]) {
-					/* Both start with same byte — advance */
-					parser->header_idx = 1;
-				} else if (byte == cmd_header[0]) {
-					parser->header_idx = 1;
-				} else if (byte == data_header[0]) {
-					parser->header_idx = 1;
-				}
-			}
-		}
-		break;
+	if (parser->state == LD2410_PARSE_HEADER) {
+		parser_header(parser, byte);
+		return false;
+	}
 
+	parser->raw[parser->raw_len++] = byte;
+
+	switch (parser->state) {
 	case LD2410_PARSE_LENGTH:
 		if (parser->payload_idx == 0) {
 			parser->payload_len = byte;
 			parser->payload_idx = 1;
-		} else {
-			parser->payload_len |= ((uint16_t)byte << 8);
-			parser->payload_idx = 0;
+			break;
+		}
+		parser->payload_len |= ((uint16_t)byte << 8);
+		parser->payload_idx = 0;
 
-			if (parser->payload_len > LD2410_MAX_DATA_FRAME_SIZE) {
-				LOG_WRN("Frame payload too large: %u", parser->payload_len);
-				ld2410_parser_init(parser);
-			} else if (parser->payload_len == 0) {
-				parser->state = LD2410_PARSE_FOOTER;
-				parser->footer_idx = 0;
-			} else {
-				parser->state = LD2410_PARSE_PAYLOAD;
-			}
+		if (parser->payload_len > LD2410_MAX_DATA_FRAME_SIZE) {
+			LOG_DBG("Frame payload too large: %u", parser->payload_len);
+			parser_fail(parser);
+		} else if (parser->payload_len == 0) {
+			parser->state = LD2410_PARSE_FOOTER;
+			parser->footer_idx = 0;
+		} else {
+			parser->state = LD2410_PARSE_PAYLOAD;
 		}
 		break;
 
@@ -190,32 +165,69 @@ bool ld2410_parser_feed(struct ld2410_parser *parser, uint8_t byte,
 			(parser->frame_type == LD2410_FRAME_ACK) ?
 			cmd_footer : data_footer;
 
-		if (byte == expected_footer[parser->footer_idx]) {
-			parser->footer_idx++;
-			if (parser->footer_idx == 4) {
-				/* Complete frame! */
-				frame->type = parser->frame_type;
-				frame->payload_len = parser->payload_len;
-				memcpy(frame->payload, parser->payload,
-				       parser->payload_len);
+		if (byte != expected_footer[parser->footer_idx]) {
+			LOG_DBG("Footer mismatch at idx %u", parser->footer_idx);
+			parser_fail(parser);
+			break;
+		}
+		parser->footer_idx++;
+		if (parser->footer_idx == 4) {
+			frame->type = parser->frame_type;
+			frame->payload_len = parser->payload_len;
+			memcpy(frame->payload, parser->payload,
+			       parser->payload_len);
 
-				ld2410_parser_init(parser);
-				return true;
-			}
-		} else {
-			LOG_WRN("Footer mismatch at idx %u", parser->footer_idx);
 			ld2410_parser_init(parser);
+			return true;
 		}
 		break;
 	}
+
+	default:
+		break;
 	}
 
 	return false;
 }
 
-/* ---------------------------------------------------------------------------
- * ACK parsers
- * ---------------------------------------------------------------------------*/
+bool ld2410_parser_feed(struct ld2410_parser *parser, uint8_t byte,
+			struct ld2410_raw_frame *frame)
+{
+	uint8_t replay[LD2410_PARSER_RAW_SIZE];
+	bool complete = parser_step(parser, byte, frame);
+	size_t len;
+	size_t i = 0;
+
+	if (!parser->resync) {
+		return complete;
+	}
+
+	/* The frame was broken. Scan the bytes taken for it again: they may
+	 * hold the start of the next frame. Each restart begins at least four
+	 * bytes (one header) further on, so this always terminates.
+	 */
+	len = parser->raw_len;
+	memcpy(replay, parser->raw, len);
+	ld2410_parser_init(parser);
+
+	while (i < len) {
+		if (parser_step(parser, replay[i], frame)) {
+			complete = true;
+		}
+		if (parser->resync) {
+			size_t taken = parser->raw_len;
+
+			ld2410_parser_init(parser);
+			i = i + 1 - taken;
+			continue;
+		}
+		i++;
+	}
+
+	return complete;
+}
+
+/* ACK parsers */
 
 int ld2410_parse_ack_status(const struct ld2410_raw_frame *frame,
 			    uint16_t expected_cmd)
@@ -228,8 +240,8 @@ int ld2410_parse_ack_status(const struct ld2410_raw_frame *frame,
 		return -ENODATA;
 	}
 
-	uint16_t ack_cmd = get_le16(&frame->payload[0]);
-	uint16_t status  = get_le16(&frame->payload[2]);
+	uint16_t ack_cmd = sys_get_le16(&frame->payload[0]);
+	uint16_t status  = sys_get_le16(&frame->payload[2]);
 
 	if (ack_cmd != LD2410_CMD_TO_ACK(expected_cmd)) {
 		LOG_WRN("ACK cmd mismatch: expected 0x%04X, got 0x%04X",
@@ -292,7 +304,7 @@ int ld2410_parse_read_params(const struct ld2410_raw_frame *frame,
 		params->static_sensitivity[i] = static_sens[i];
 	}
 
-	params->no_one_duration_s = get_le16(&p[4 + (max_gate + 1) * 2]);
+	params->no_one_duration_s = sys_get_le16(&p[4 + (max_gate + 1) * 2]);
 
 	return 0;
 }
@@ -308,15 +320,15 @@ int ld2410_parse_firmware_version(const struct ld2410_raw_frame *frame,
 		return -ENODATA;
 	}
 
-	uint16_t status = get_le16(&frame->payload[2]);
-
-	if (status != 0) {
+	if (sys_get_le16(&frame->payload[2]) != 0) {
 		return -EIO;
 	}
 
-	ver->type  = get_le16(&frame->payload[4]);
-	ver->major = get_le16(&frame->payload[6]);
-	ver->minor = get_le32(&frame->payload[8]);
+	/* Bytes on the wire for V1.07.22091516: 00 01 | 07 01 | 16 15 09 22 */
+	ver->type  = sys_get_le16(&frame->payload[4]);
+	ver->minor = frame->payload[6];
+	ver->major = frame->payload[7];
+	ver->build = sys_get_le32(&frame->payload[8]);
 
 	return 0;
 }
@@ -352,7 +364,7 @@ int ld2410_parse_distance_resolution(const struct ld2410_raw_frame *frame,
 		return -ENODATA;
 	}
 
-	*resolution = (enum ld2410_distance_resolution)get_le16(&frame->payload[4]);
+	*resolution = (enum ld2410_distance_resolution)sys_get_le16(&frame->payload[4]);
 
 	return 0;
 }
@@ -365,6 +377,7 @@ int ld2410_parse_aux_control(const struct ld2410_raw_frame *frame,
 	}
 
 	int ret = ld2410_parse_ack_status(frame, LD2410_CMD_GET_AUX_CONTROL);
+
 	if (ret) {
 		return ret;
 	}
@@ -380,9 +393,7 @@ int ld2410_parse_aux_control(const struct ld2410_raw_frame *frame,
 	return 0;
 }
 
-/* ---------------------------------------------------------------------------
- * Data frame parser
- * ---------------------------------------------------------------------------*/
+/* Data frame parser */
 
 int ld2410_parse_data_frame(const struct ld2410_raw_frame *raw,
 			    struct ld2410_frame *frame)
@@ -407,11 +418,11 @@ int ld2410_parse_data_frame(const struct ld2410_raw_frame *raw,
 
 	/* Parse basic target info */
 	frame->target.state              = (enum ld2410_target_state)p[2];
-	frame->target.moving_distance_cm = get_le16(&p[3]);
+	frame->target.moving_distance_cm = sys_get_le16(&p[3]);
 	frame->target.moving_energy      = p[5];
-	frame->target.static_distance_cm = get_le16(&p[6]);
+	frame->target.static_distance_cm = sys_get_le16(&p[6]);
 	frame->target.static_energy      = p[8];
-	frame->target.detection_distance_cm = get_le16(&p[9]);
+	frame->target.detection_distance_cm = sys_get_le16(&p[9]);
 
 	/* Parse engineering data if present */
 	memset(&frame->engineering, 0, sizeof(frame->engineering));

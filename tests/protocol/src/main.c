@@ -5,12 +5,10 @@
  */
 
 #include <ld2410/ld2410.h>
-#include <ld2410/ld2410_protocol.h>
+#include "ld2410_protocol.h"
 #include <zephyr/ztest.h>
 
-/* ===========================================================================
- * Helper: feed an entire byte array through the parser, return result
- * ===========================================================================*/
+/* Helper: feed an entire byte array through the parser, return result */
 
 static bool feed_bytes(struct ld2410_parser *parser,
 		       const uint8_t *data, size_t len,
@@ -24,12 +22,11 @@ static bool feed_bytes(struct ld2410_parser *parser,
 	return false;
 }
 
-/* ===========================================================================
- * 1. Frame Builder Tests
- * ===========================================================================*/
+/* 1. Frame Builder Tests */
 
 /* Test: Enable configuration command (manual §2.2.1)
- * Expected: FD FC FB FA 04 00 FF 00 01 00 04 03 02 01 */
+ * Expected: FD FC FB FA 04 00 FF 00 01 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_enable_config)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -49,7 +46,8 @@ ZTEST(ld2410_protocol, test_build_enable_config)
 }
 
 /* Test: End configuration command (manual §2.2.2)
- * Expected: FD FC FB FA 02 00 FE 00 04 03 02 01 */
+ * Expected: FD FC FB FA 02 00 FE 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_end_config)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -68,7 +66,8 @@ ZTEST(ld2410_protocol, test_build_end_config)
 
 /* Test: Set max gate + duration (manual §2.2.3)
  * Expected: FD FC FB FA 14 00 60 00 00 00 08 00 00 00 01 00
- *          08 00 00 00 02 00 05 00 00 00 04 03 02 01 */
+ *          08 00 00 00 02 00 05 00 00 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_set_max_gate)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -94,7 +93,8 @@ ZTEST(ld2410_protocol, test_build_set_max_gate)
 }
 
 /* Test: Read parameters command (manual §2.2.4)
- * Expected: FD FC FB FA 02 00 61 00 04 03 02 01 */
+ * Expected: FD FC FB FA 02 00 61 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_read_params)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -112,7 +112,8 @@ ZTEST(ld2410_protocol, test_build_read_params)
 }
 
 /* Test: Enable engineering mode (manual §2.2.5)
- * Expected: FD FC FB FA 02 00 62 00 04 03 02 01 */
+ * Expected: FD FC FB FA 02 00 62 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_enable_engineering)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -131,7 +132,8 @@ ZTEST(ld2410_protocol, test_build_enable_engineering)
 
 /* Test: Set gate 3 sensitivity 40/40 (manual §2.2.7)
  * Expected: FD FC FB FA 14 00 64 00 00 00 03 00 00 00 01 00
- *          28 00 00 00 02 00 28 00 00 00 04 03 02 01 */
+ *          28 00 00 00 02 00 28 00 00 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_set_gate_sensitivity)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -158,7 +160,8 @@ ZTEST(ld2410_protocol, test_build_set_gate_sensitivity)
 
 /* Test: Set ALL gates sensitivity 40/40 (manual §2.2.7)
  * Expected: FD FC FB FA 14 00 64 00 00 00 FF FF 00 00 01 00
- *          28 00 00 00 02 00 28 00 00 00 04 03 02 01 */
+ *          28 00 00 00 02 00 28 00 00 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_set_all_gates_sensitivity)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -184,7 +187,8 @@ ZTEST(ld2410_protocol, test_build_set_all_gates_sensitivity)
 }
 
 /* Test: Read firmware version (manual §2.2.8)
- * Expected: FD FC FB FA 02 00 A0 00 04 03 02 01 */
+ * Expected: FD FC FB FA 02 00 A0 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_read_firmware)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -202,7 +206,8 @@ ZTEST(ld2410_protocol, test_build_read_firmware)
 }
 
 /* Test: Set baud rate to 256000 (manual §2.2.9)
- * Expected: FD FC FB FA 04 00 A1 00 07 00 04 03 02 01 */
+ * Expected: FD FC FB FA 04 00 A1 00 07 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_set_baud_rate)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -222,7 +227,8 @@ ZTEST(ld2410_protocol, test_build_set_baud_rate)
 }
 
 /* Test: Restore factory settings (manual §2.2.10)
- * Expected: FD FC FB FA 02 00 A2 00 04 03 02 01 */
+ * Expected: FD FC FB FA 02 00 A2 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_factory_reset)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -251,7 +257,8 @@ ZTEST(ld2410_protocol, test_build_restart)
 }
 
 /* Test: Bluetooth on (manual §2.2.12)
- * Expected: FD FC FB FA 04 00 A4 00 01 00 04 03 02 01 */
+ * Expected: FD FC FB FA 04 00 A4 00 01 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_bluetooth_on)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -271,7 +278,8 @@ ZTEST(ld2410_protocol, test_build_bluetooth_on)
 }
 
 /* Test: Get MAC address (manual §2.2.13)
- * Expected: FD FC FB FA 04 00 A5 00 01 00 04 03 02 01 */
+ * Expected: FD FC FB FA 04 00 A5 00 01 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_get_mac)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -291,7 +299,8 @@ ZTEST(ld2410_protocol, test_build_get_mac)
 }
 
 /* Test: Set distance resolution (manual §2.2.16)
- * Expected: FD FC FB FA 04 00 AA 00 01 00 04 03 02 01 */
+ * Expected: FD FC FB FA 04 00 AA 00 01 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_set_resolution)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -311,7 +320,8 @@ ZTEST(ld2410_protocol, test_build_set_resolution)
 }
 
 /* Test: Query distance resolution (manual §2.2.17)
- * Expected: FD FC FB FA 02 00 AB 00 04 03 02 01 */
+ * Expected: FD FC FB FA 02 00 AB 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_build_query_resolution)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
@@ -332,6 +342,7 @@ ZTEST(ld2410_protocol, test_build_query_resolution)
 ZTEST(ld2410_protocol, test_build_null_buf)
 {
 	int len = ld2410_build_cmd_frame(NULL, 0x00FF, NULL, 0);
+
 	zassert_equal(len, -EINVAL);
 }
 
@@ -340,17 +351,18 @@ ZTEST(ld2410_protocol, test_build_oversized)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
 	uint8_t big[60]; /* 4+2+2+60+4 = 72 > 64 */
+
 	memset(big, 0xAB, sizeof(big));
 	int len = ld2410_build_cmd_frame(buf, 0x0060, big, sizeof(big));
+
 	zassert_equal(len, -ENOMEM);
 }
 
-/* ===========================================================================
- * 2. Parser State Machine Tests
- * ===========================================================================*/
+/* 2. Parser State Machine Tests */
 
 /* Test: Parse enable-config ACK from manual §2.2.1
- * FD FC FB FA 08 00 FF 01 00 00 01 00 40 00 04 03 02 01 */
+ * FD FC FB FA 08 00 FF 01 00 00 01 00 40 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_parse_enable_config_ack)
 {
 	const uint8_t data[] = {
@@ -376,11 +388,13 @@ ZTEST(ld2410_protocol, test_parse_enable_config_ack)
 
 	/* Verify parse_ack_status */
 	int ret = ld2410_parse_ack_status(&frame, LD2410_CMD_ENABLE_CONFIG);
+
 	zassert_equal(ret, 0);
 }
 
 /* Test: Parse end-config ACK (manual §2.2.2)
- * FD FC FB FA 04 00 FE 01 00 00 04 03 02 01 */
+ * FD FC FB FA 04 00 FE 01 00 00 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_parse_end_config_ack)
 {
 	const uint8_t data[] = {
@@ -421,7 +435,8 @@ ZTEST(ld2410_protocol, test_parse_read_params_ack)
 {
 	/* From manual: max gate 8, moving gate 8, static gate 8,
 	 * motion sensitivity 0-8 all = 0x14 (20), static sensitivity 0-8 all = 0x19 (25),
-	 * no-one duration = 5 s */
+	 * no-one duration = 5 s
+	 */
 	const uint8_t data[] = {
 		0xFD, 0xFC, 0xFB, 0xFA,
 		0x1C, 0x00,  /* payload len = 28 */
@@ -448,6 +463,7 @@ ZTEST(ld2410_protocol, test_parse_read_params_ack)
 
 	struct ld2410_config_params params;
 	int ret = ld2410_parse_read_params(&frame, &params);
+
 	zassert_equal(ret, 0);
 
 	zassert_equal(params.max_moving_gate, 8);
@@ -462,7 +478,8 @@ ZTEST(ld2410_protocol, test_parse_read_params_ack)
 
 /* Test: Parse firmware version ACK (manual §2.2.8)
  * FD FC FB FA 0C 00 00 00 00 01 07 01 16 15 09 22 04 03 02 01
- * Version: V1.07.22091615 */
+ * Version: V1.07.22091615
+ */
 ZTEST(ld2410_protocol, test_parse_firmware_version_ack)
 {
 	const uint8_t data[] = {
@@ -470,11 +487,12 @@ ZTEST(ld2410_protocol, test_parse_firmware_version_ack)
 		0x0C, 0x00,  /* payload = 12 */
 		/* Note: manual shows ack_cmd=0x0000 for this -- the firmware version
 		 * ACK doesn't follow the |0x0100 pattern consistently in the manual.
-		 * Our parser checks status only. */
+		 * Our parser checks status only.
+		 */
 		0xA0, 0x01, 0x00, 0x00,  /* ack_cmd, status=0 */
 		0x01, 0x00,  /* fw type = 1 */
-		0x07, 0x01,  /* major (stored LE, but manual shows 0x0107 -> V1.07) */
-		0x16, 0x15, 0x09, 0x22,  /* minor = 0x22091516 */
+		0x07, 0x01,  /* minor 0x07, major 0x01 -> V1.07 */
+		0x16, 0x15, 0x09, 0x22,  /* build = 0x22091516 */
 		0x04, 0x03, 0x02, 0x01
 	};
 
@@ -486,16 +504,18 @@ ZTEST(ld2410_protocol, test_parse_firmware_version_ack)
 
 	struct ld2410_firmware_version ver;
 	int ret = ld2410_parse_firmware_version(&frame, &ver);
+
 	zassert_equal(ret, 0);
 	zassert_equal(ver.type, 1);
-	/* major = get_le16({0x07, 0x01}) = 0x0107 = 263 */
-	zassert_equal(ver.major, 0x0107);
-	/* minor = get_le32({0x16, 0x15, 0x09, 0x22}) = 0x22091516 */
-	zassert_equal(ver.minor, 0x22091516);
+	/* V1.07.22091516 */
+	zassert_equal(ver.major, 0x01);
+	zassert_equal(ver.minor, 0x07);
+	zassert_equal(ver.build, 0x22091516);
 }
 
 /* Test: Parse MAC address ACK (manual §2.2.13)
- * FD FC FB FA 0A 00 A5 01 00 00 8F 27 2E B8 0F 65 04 03 02 01 */
+ * FD FC FB FA 0A 00 A5 01 00 00 8F 27 2E B8 0F 65 04 03 02 01
+ */
 ZTEST(ld2410_protocol, test_parse_mac_address_ack)
 {
 	const uint8_t data[] = {
@@ -514,15 +534,18 @@ ZTEST(ld2410_protocol, test_parse_mac_address_ack)
 
 	struct ld2410_mac_addr mac;
 	int ret = ld2410_parse_mac_address(&frame, &mac);
+
 	zassert_equal(ret, 0);
 
 	const uint8_t expected_mac[] = { 0x8F, 0x27, 0x2E, 0xB8, 0x0F, 0x65 };
+
 	zassert_mem_equal(mac.addr, expected_mac, 6);
 }
 
 /* Test: Parse distance resolution ACK (manual §2.2.17)
  * FD FC FB FA 06 00 AB 01 00 00 01 00 04 03 02 01
- * Resolution = 0.2m (index 0x0001) */
+ * Resolution = 0.2m (index 0x0001)
+ */
 ZTEST(ld2410_protocol, test_parse_distance_resolution_ack)
 {
 	const uint8_t data[] = {
@@ -541,6 +564,7 @@ ZTEST(ld2410_protocol, test_parse_distance_resolution_ack)
 
 	enum ld2410_distance_resolution res;
 	int ret = ld2410_parse_distance_resolution(&frame, &res);
+
 	zassert_equal(ret, 0);
 	zassert_equal(res, LD2410_RESOLUTION_0_20M);
 }
@@ -613,15 +637,14 @@ ZTEST(ld2410_protocol, test_parse_ack_short_payload)
 	zassert_equal(ld2410_parse_ack_status(&frame, LD2410_CMD_ENABLE_CONFIG), -ENODATA);
 }
 
-/* ===========================================================================
- * 3. Data Frame Parser Tests
- * ===========================================================================*/
+/* 3. Data Frame Parser Tests */
 
 /* Test: Normal mode data frame (manual §2.3.2 example)
  * F4 F3 F2 F1 0D 00 02 AA 02 51 00 00 00 00 3B 00 00 55 00 F8 F7 F6 F5
  *
  * type=0x02 (basic), state=0x02 (stationary), mov_dist=0x0051=81cm, mov_energy=0,
- * sta_dist=0x0000=0cm, sta_energy=0x3B=59, det_dist=0x0000=0cm */
+ * sta_dist=0x0000=0cm, sta_energy=0x3B=59, det_dist=0x0000=0cm
+ */
 ZTEST(ld2410_protocol, test_parse_data_basic)
 {
 	const uint8_t data[] = {
@@ -647,6 +670,7 @@ ZTEST(ld2410_protocol, test_parse_data_basic)
 
 	struct ld2410_frame frame;
 	int ret = ld2410_parse_data_frame(&raw, &frame);
+
 	zassert_equal(ret, 0);
 
 	zassert_equal(frame.type, LD2410_DATA_BASIC);
@@ -691,6 +715,7 @@ ZTEST(ld2410_protocol, test_parse_data_engineering)
 
 	struct ld2410_frame frame;
 	int ret = ld2410_parse_data_frame(&raw, &frame);
+
 	zassert_equal(ret, 0);
 
 	zassert_equal(frame.type, LD2410_DATA_ENGINEERING);
@@ -706,10 +731,12 @@ ZTEST(ld2410_protocol, test_parse_data_engineering)
 
 	/* Moving gate energies */
 	const uint8_t exp_mov[] = { 0x3C, 0x22, 0x05, 0x03, 0x03, 0x04, 0x03, 0x06, 0x05 };
+
 	zassert_mem_equal(frame.engineering.moving_energy, exp_mov, 9);
 
 	/* Static gate energies */
 	const uint8_t exp_sta[] = { 0x00, 0x00, 0x39, 0x10, 0x13, 0x06, 0x06, 0x08, 0x04 };
+
 	zassert_mem_equal(frame.engineering.static_energy, exp_sta, 9);
 }
 
@@ -737,6 +764,7 @@ ZTEST(ld2410_protocol, test_parse_data_no_target)
 	zassert_true(feed_bytes(&parser, data, sizeof(data), &raw));
 
 	struct ld2410_frame frame;
+
 	zassert_equal(ld2410_parse_data_frame(&raw, &frame), 0);
 	zassert_equal(frame.target.state, LD2410_TARGET_NONE);
 	zassert_equal(frame.target.moving_distance_cm, 0);
@@ -769,6 +797,7 @@ ZTEST(ld2410_protocol, test_parse_data_moving_far)
 	zassert_true(feed_bytes(&parser, data, sizeof(data), &raw));
 
 	struct ld2410_frame frame;
+
 	zassert_equal(ld2410_parse_data_frame(&raw, &frame), 0);
 	zassert_equal(frame.target.state, LD2410_TARGET_MOVING);
 	zassert_equal(frame.target.moving_distance_cm, 600);
@@ -801,6 +830,7 @@ ZTEST(ld2410_protocol, test_parse_data_too_short)
 	};
 
 	struct ld2410_frame frame;
+
 	zassert_equal(ld2410_parse_data_frame(&raw, &frame), -ENODATA);
 }
 
@@ -815,12 +845,11 @@ ZTEST(ld2410_protocol, test_parse_data_bad_head)
 	};
 
 	struct ld2410_frame frame;
+
 	zassert_equal(ld2410_parse_data_frame(&raw, &frame), -EPROTO);
 }
 
-/* ===========================================================================
- * 4. Parser Edge Cases
- * ===========================================================================*/
+/* 4. Parser Edge Cases */
 
 /* Test: Garbage bytes before a valid frame */
 ZTEST(ld2410_protocol, test_parser_garbage_prefix)
@@ -994,9 +1023,7 @@ ZTEST(ld2410_protocol, test_parser_bad_footer_recovery)
 	zassert_equal(frame.type, LD2410_FRAME_ACK);
 }
 
-/* ===========================================================================
- * 5. Inline Helper Tests
- * ===========================================================================*/
+/* 5. Inline Helper Tests */
 
 ZTEST(ld2410_protocol, test_gate_to_cm_075)
 {
@@ -1023,9 +1050,7 @@ ZTEST(ld2410_protocol, test_target_state_str)
 	zassert_str_equal(ld2410_target_state_str((enum ld2410_target_state)0xFF), "unknown");
 }
 
-/* ===========================================================================
- * 6. CMD_TO_ACK Macro Test
- * ===========================================================================*/
+/* 6. CMD_TO_ACK Macro Test */
 
 ZTEST(ld2410_protocol, test_cmd_to_ack_macro)
 {
@@ -1038,9 +1063,7 @@ ZTEST(ld2410_protocol, test_cmd_to_ack_macro)
 	zassert_equal(LD2410_CMD_TO_ACK(0x00AB), 0x01AB);
 }
 
-/* ===========================================================================
- * 7. Read params edge cases
- * ===========================================================================*/
+/* 7. Read params edge cases */
 
 /* Missing 0xAA marker */
 ZTEST(ld2410_protocol, test_parse_read_params_no_marker)
@@ -1060,6 +1083,7 @@ ZTEST(ld2410_protocol, test_parse_read_params_no_marker)
 	frame.payload[7] = 0x08;
 
 	struct ld2410_config_params params;
+
 	zassert_equal(ld2410_parse_read_params(&frame, &params), -EPROTO);
 }
 
@@ -1077,19 +1101,20 @@ ZTEST(ld2410_protocol, test_parse_read_params_short)
 	frame.payload[6] = 0x08; frame.payload[7] = 0x08;
 
 	struct ld2410_config_params params;
+
 	zassert_equal(ld2410_parse_read_params(&frame, &params), -ENODATA);
 }
 
-/* ===========================================================================
- * 8. Firmware version edge cases
- * ===========================================================================*/
+/* 8. Firmware version edge cases */
 
 ZTEST(ld2410_protocol, test_parse_firmware_null)
 {
 	struct ld2410_firmware_version ver;
+
 	zassert_equal(ld2410_parse_firmware_version(NULL, &ver), -EINVAL);
 
 	struct ld2410_raw_frame frame = { .type = LD2410_FRAME_ACK, .payload_len = 12 };
+
 	zassert_equal(ld2410_parse_firmware_version(&frame, NULL), -EINVAL);
 }
 
@@ -1101,6 +1126,7 @@ ZTEST(ld2410_protocol, test_parse_firmware_short)
 	};
 
 	struct ld2410_firmware_version ver;
+
 	zassert_equal(ld2410_parse_firmware_version(&frame, &ver), -ENODATA);
 }
 
@@ -1115,12 +1141,11 @@ ZTEST(ld2410_protocol, test_parse_firmware_failure_status)
 	frame.payload[2] = 0x01;
 
 	struct ld2410_firmware_version ver;
+
 	zassert_equal(ld2410_parse_firmware_version(&frame, &ver), -EIO);
 }
 
-/* ===========================================================================
- * 9. Roundtrip: build -> parse
- * ===========================================================================*/
+/* 9. Roundtrip: build -> parse */
 
 ZTEST(ld2410_protocol, test_roundtrip_build_then_parse)
 {
@@ -1131,7 +1156,8 @@ ZTEST(ld2410_protocol, test_roundtrip_build_then_parse)
 	zassert_true(len > 0);
 
 	/* The command frame has the same header/footer as ACK frames,
-	 * so feeding it through the parser should produce an ACK-type frame */
+	 * so feeding it through the parser should produce an ACK-type frame
+	 */
 	struct ld2410_parser parser;
 	struct ld2410_raw_frame frame;
 
@@ -1145,9 +1171,7 @@ ZTEST(ld2410_protocol, test_roundtrip_build_then_parse)
 	zassert_equal(frame.payload[3], 0x00);
 }
 
-/* ===========================================================================
- * Suite 8: LD2410B/C Auxiliary Control & Extended Engineering Data
- * ===========================================================================*/
+/* Suite 8: LD2410B/C Auxiliary Control & Extended Engineering Data */
 
 /* Test: build set_aux_control command frame (§2.2.18) */
 ZTEST(ld2410_protocol, test_build_set_aux_control)
@@ -1156,6 +1180,7 @@ ZTEST(ld2410_protocol, test_build_set_aux_control)
 	/* Command value: light_below(0x01), threshold 0x60, OUT low default(0x00), reserved 0x00 */
 	uint8_t value[] = { 0x01, 0x60, 0x00, 0x00 };
 	int len = ld2410_build_cmd_frame(buf, LD2410_CMD_SET_AUX_CONTROL, value, 4);
+
 	zassert_true(len > 0);
 
 	/* Verify from manual example: FD FC FB FA 06 00 AD 00 01 60 00 00 04 03 02 01 */
@@ -1175,6 +1200,7 @@ ZTEST(ld2410_protocol, test_build_query_aux_control)
 {
 	uint8_t buf[LD2410_MAX_CMD_FRAME_SIZE];
 	int len = ld2410_build_cmd_frame(buf, LD2410_CMD_GET_AUX_CONTROL, NULL, 0);
+
 	zassert_true(len > 0);
 
 	/* FD FC FB FA 02 00 AE 00 04 03 02 01 */
@@ -1206,12 +1232,14 @@ ZTEST(ld2410_protocol, test_parse_aux_control_ack)
 
 	struct ld2410_parser parser;
 	struct ld2410_raw_frame frame;
+
 	ld2410_parser_init(&parser);
 	zassert_true(feed_bytes(&parser, raw, sizeof(raw), &frame));
 	zassert_equal(frame.type, LD2410_FRAME_ACK);
 
 	/* Verify ACK status */
 	int ret = ld2410_parse_ack_status(&frame, LD2410_CMD_GET_AUX_CONTROL);
+
 	zassert_equal(ret, 0);
 
 	/* Verify the 4-byte config value in payload after status */
@@ -1258,12 +1286,14 @@ ZTEST(ld2410_protocol, test_parse_data_engineering_b)
 
 	struct ld2410_parser parser;
 	struct ld2410_raw_frame raw_frame;
+
 	ld2410_parser_init(&parser);
 	zassert_true(feed_bytes(&parser, raw, sizeof(raw), &raw_frame));
 	zassert_equal(raw_frame.type, LD2410_FRAME_DATA);
 
 	struct ld2410_frame frame;
 	int ret = ld2410_parse_data_frame(&raw_frame, &frame);
+
 	zassert_equal(ret, 0);
 	zassert_equal(frame.type, LD2410_DATA_ENGINEERING);
 	zassert_equal(frame.target.state, LD2410_TARGET_BOTH);
@@ -1284,8 +1314,67 @@ ZTEST(ld2410_protocol, test_parse_data_engineering_b)
 	zassert_equal(frame.engineering.out_pin_state, 0x01);
 }
 
-/* ===========================================================================
- * Test Suite Registration
- * ===========================================================================*/
+/* Test Suite Registration */
+
+/* Resynchronisation after a broken frame */
+
+/* Seen on hardware: the sensor cuts a report short to send an ACK. */
+ZTEST(ld2410_protocol, test_parser_ack_after_truncated_report)
+{
+	const uint8_t data[] = {
+		/* report frame, cut after 9 of 13 payload bytes */
+		0xF4, 0xF3, 0xF2, 0xF1, 0x0D, 0x00,
+		0x02, 0xAA, 0x03, 0x4E, 0x00, 0x3C, 0x00, 0x00, 0x39,
+		/* complete ACK to enable-config */
+		0xFD, 0xFC, 0xFB, 0xFA, 0x08, 0x00,
+		0xFF, 0x01, 0x00, 0x00, 0x01, 0x00, 0x40, 0x00,
+		0x04, 0x03, 0x02, 0x01
+	};
+	struct ld2410_parser parser;
+	struct ld2410_raw_frame frame;
+
+	ld2410_parser_init(&parser);
+	zassert_true(feed_bytes(&parser, data, sizeof(data), &frame));
+	zassert_equal(frame.type, LD2410_FRAME_ACK);
+	zassert_ok(ld2410_parse_ack_status(&frame, LD2410_CMD_ENABLE_CONFIG));
+}
+
+/* The ACK starts in the middle of the broken frame's footer. */
+ZTEST(ld2410_protocol, test_parser_ack_after_report_cut_in_footer)
+{
+	const uint8_t data[] = {
+		0xF4, 0xF3, 0xF2, 0xF1, 0x0D, 0x00,
+		0x02, 0xAA, 0x03, 0x4E, 0x00, 0x3C, 0x00, 0x00, 0x39,
+		0x00, 0x00, 0x55, 0x00, 0xF8, 0xF7,
+		0xFD, 0xFC, 0xFB, 0xFA, 0x04, 0x00,
+		0xFE, 0x01, 0x00, 0x00,
+		0x04, 0x03, 0x02, 0x01
+	};
+	struct ld2410_parser parser;
+	struct ld2410_raw_frame frame;
+
+	ld2410_parser_init(&parser);
+	zassert_true(feed_bytes(&parser, data, sizeof(data), &frame));
+	zassert_equal(frame.type, LD2410_FRAME_ACK);
+	zassert_ok(ld2410_parse_ack_status(&frame, LD2410_CMD_END_CONFIG));
+}
+
+/* A bogus length must not swallow the frame that follows. */
+ZTEST(ld2410_protocol, test_parser_frame_after_oversized_length)
+{
+	const uint8_t data[] = {
+		0xF4, 0xF3, 0xF2, 0xF1, 0xFF, 0xF4,
+		0xF4, 0xF3, 0xF2, 0xF1, 0x0D, 0x00,
+		0x02, 0xAA, 0x03, 0x4E, 0x00, 0x3C, 0x00, 0x00, 0x39,
+		0x00, 0x00, 0x55, 0x00, 0xF8, 0xF7, 0xF6, 0xF5
+	};
+	struct ld2410_parser parser;
+	struct ld2410_raw_frame frame;
+
+	ld2410_parser_init(&parser);
+	zassert_true(feed_bytes(&parser, data, sizeof(data), &frame));
+	zassert_equal(frame.type, LD2410_FRAME_DATA);
+	zassert_equal(frame.payload_len, 13);
+}
 
 ZTEST_SUITE(ld2410_protocol, NULL, NULL, NULL, NULL, NULL);

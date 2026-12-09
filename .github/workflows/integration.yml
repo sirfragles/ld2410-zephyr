@@ -52,7 +52,7 @@ jobs:
               remote: zephyrproject-rtos
             projects:
               - name: zephyr
-                revision: v3.7.0
+                revision: v4.4.2
                 import: true
               - name: ld2410
                 url: file://${{ github.workspace }}/ld2410-src
@@ -68,7 +68,6 @@ jobs:
         with:
           app-path: user-app
           toolchains: arm-zephyr-eabi
-          sdk-version: "0.16.8"
           west-group-filter: "-optional"
 
       # Build the sample from the documented module path.
