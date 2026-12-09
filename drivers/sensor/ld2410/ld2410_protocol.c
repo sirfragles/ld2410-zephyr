@@ -165,7 +165,15 @@ static bool parser_step(struct ld2410_parser *parser, uint8_t byte,
 			(parser->frame_type == LD2410_FRAME_ACK) ?
 			cmd_footer : data_footer;
 
-		if (byte != expected_footer[parser->footer_idx]) {
+		/* Seen on hardware: when the sensor leaves configuration mode
+		 * it can put the last byte of the ACK and the first byte of
+		 * the next report on the line as one byte, the OR of the two.
+		 */
+		bool merged = parser->frame_type == LD2410_FRAME_ACK &&
+			      parser->footer_idx == 3 &&
+			      byte == (cmd_footer[3] | data_header[0]);
+
+		if (byte != expected_footer[parser->footer_idx] && !merged) {
 			LOG_DBG("Footer mismatch at idx %u", parser->footer_idx);
 			parser_fail(parser);
 			break;
@@ -178,6 +186,11 @@ static bool parser_step(struct ld2410_parser *parser, uint8_t byte,
 			       parser->payload_len);
 
 			ld2410_parser_init(parser);
+			if (merged) {
+				/* The byte also opened the report header */
+				parser->frame_type = LD2410_FRAME_DATA;
+				parser->header_idx = 1;
+			}
 			return true;
 		}
 		break;

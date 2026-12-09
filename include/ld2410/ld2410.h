@@ -236,11 +236,15 @@ int ld2410_config_enable(const struct device *dev);
  *
  * Releases the sensor for other threads even when the sensor does not answer.
  *
+ * Some sensors now and then leave configuration mode without a usable ACK.
+ * Reports only flow outside configuration mode, so a report received after
+ * the command was sent also counts as success.
+ *
  * @param dev  Pointer to the LD2410 device.
  * @retval 0          Success.
  * @retval -EPERM     This thread did not enable configuration mode.
- * @retval -ETIMEDOUT No ACK received.
- * @retval -EIO       Sensor returned failure status.
+ * @retval -ETIMEDOUT No ACK and no report received.
+ * @retval -EIO       Sensor returned failure status and sent no report.
  */
 int ld2410_config_end(const struct device *dev);
 

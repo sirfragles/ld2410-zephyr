@@ -7,6 +7,12 @@ for XIAO board (LD2410B, firmware V2.44.25070917).
 
 ### Fixed
 
+- **Unclean end of configuration mode.** At 9600 baud the sensor sometimes
+  leaves configuration mode without a usable ACK: no ACK at all, or the last
+  ACK byte merged with the first byte of the next report (`0x01 | 0xF4`).
+  About 1 % of sessions failed with `-ETIMEDOUT` or `-EIO`. The parser now
+  accepts the merged byte, and `ld2410_config_end()` treats a report received
+  while it waits as the end of the session.
 - **Lost ACKs.** The sensor cuts a report frame short when it has an ACK to
   send. The parser dropped the ACK together with the broken report, so about
   one command in five timed out and the sensor could be left in configuration
@@ -45,8 +51,6 @@ for XIAO board (LD2410B, firmware V2.44.25070917).
   sensor left in configuration mode sends reports again.
 - Measured: an nRF52840 at 250000 baud works with a sensor at its factory
   256000 (see README).
-- Known issue recorded in the README: about 2 % of back-to-back configuration
-  sessions fail at 9600 baud in the stress test; cause not known yet.
 - `ld2410_get_latest_frame()`, `ld2410_set_host_baud_rate()`,
   `ld2410_baud_rate_to_bps()`.
 - Samples `sensor_api` and `diagnostics`; `sample.yaml` for twister.

@@ -13,6 +13,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/byteorder.h>
 #include <zephyr/sys/ring_buffer.h>
 #include <zephyr/logging/log.h>
 
@@ -50,6 +51,7 @@ struct ld2410_data {
 	struct k_mutex lock;
 	k_tid_t cfg_owner;
 	struct k_msgq ack_q;
+	atomic_t end_pending; /* config_end() is waiting for its ACK */
 	char ack_q_buf[2 * sizeof(struct ld2410_raw_frame)];
 
 	/* Latest report and user callback, shared with the RX thread */
@@ -64,6 +66,9 @@ struct ld2410_data {
 	struct ld2410_frame fetched;
 	bool have_fetched;
 };
+
+/* How long config_end() waits for a report when the ACK was not usable */
+#define LD2410_END_REPORT_WAIT_MS 250
 
 /* UART ISR callback */
 
@@ -120,6 +125,24 @@ static void ld2410_handle_report(const struct device *dev,
 	}
 }
 
+/* Reports only flow outside configuration mode. One that arrives while
+ * config_end() waits for its ACK shows that the sensor has left configuration
+ * mode without a usable ACK, which it does now and then: answer for it.
+ */
+static void ld2410_report_ends_config(struct ld2410_data *data,
+				      struct ld2410_raw_frame *frame)
+{
+	if (!atomic_get(&data->end_pending)) {
+		return;
+	}
+
+	frame->type = LD2410_FRAME_ACK;
+	frame->payload_len = 4;
+	sys_put_le16(LD2410_CMD_TO_ACK(LD2410_CMD_END_CONFIG), &frame->payload[0]);
+	sys_put_le16(0, &frame->payload[2]);
+	(void)k_msgq_put(&data->ack_q, frame, K_NO_WAIT);
+}
+
 static void ld2410_rx_thread_fn(void *p1, void *p2, void *p3)
 {
 	const struct device *dev = p1;
@@ -149,6 +172,7 @@ static void ld2410_rx_thread_fn(void *p1, void *p2, void *p3)
 				}
 			} else {
 				ld2410_handle_report(dev, &frame);
+				ld2410_report_ends_config(data, &frame);
 			}
 		}
 	}
@@ -302,16 +326,50 @@ int ld2410_config_enable(const struct device *dev)
 	return 0;
 }
 
+/* True when a report arrives at or after 'since', waiting up to wait_ms for it. */
+static bool ld2410_report_after(struct ld2410_data *data, int64_t since, int wait_ms)
+{
+	k_timepoint_t end = sys_timepoint_calc(K_MSEC(wait_ms));
+
+	while (true) {
+		bool seen = false;
+
+		K_SPINLOCK(&data->frame_lock) {
+			seen = data->have_latest && data->latest_ms >= since;
+		}
+		if (seen || sys_timepoint_expired(end)) {
+			return seen;
+		}
+		k_msleep(10);
+	}
+}
+
 int ld2410_config_end(const struct device *dev)
 {
 	struct ld2410_data *data = dev->data;
+	int64_t sent;
 	int ret;
 
 	if (data->cfg_owner != k_current_get()) {
 		return -EPERM;
 	}
 
+	sent = k_uptime_get();
+	atomic_set(&data->end_pending, 1);
 	ret = ld2410_status_cmd(dev, LD2410_CMD_END_CONFIG, NULL, 0);
+	atomic_clear(&data->end_pending);
+
+	/* The sensor now and then leaves configuration mode without a usable
+	 * ACK. The RX thread answers for it when a report arrives during the
+	 * wait. An ACK with a failure status can still get here first: the
+	 * sensor sends one when the command reaches it outside configuration
+	 * mode. A report received after the command was sent settles it.
+	 */
+	if ((ret == -ETIMEDOUT || ret == -EIO) &&
+	    ld2410_report_after(data, sent, LD2410_END_REPORT_WAIT_MS)) {
+		LOG_DBG("End of config confirmed by a report (%d)", ret);
+		ret = 0;
+	}
 
 	data->cfg_owner = NULL;
 	k_mutex_unlock(&data->lock);

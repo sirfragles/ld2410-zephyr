@@ -44,7 +44,13 @@ Configuration session:
   command fails, the mutex is released and the error is returned.
 - `[ld2410.c:ld2410_config_end]` - send `LD2410_CMD_END_CONFIG` (no value) and
   release the mutex. `-EPERM` if the caller does not own the session; nothing
-  is sent in that case.
+  is sent in that case. While it waits, `end_pending` is set and the RX thread
+  puts a success ACK for `LD2410_CMD_END_CONFIG` into `ack_q` for every report
+  it decodes (`[ld2410.c:ld2410_report_ends_config]`), because the sensor
+  sometimes leaves configuration mode without a usable ACK. After
+  `-ETIMEDOUT` or `-EIO` it also waits up to `LD2410_END_REPORT_WAIT_MS`
+  (250 ms) for a report received at or after the time the command was sent
+  and returns 0 when there is one (`[ld2410.c:ld2410_report_after]`).
 - `[ld2410.c:ld2410_configure]` - enable, call `config_fn(dev, user_data)`, end.
   A failed enable returns its error without calling `config_fn`; the end step
   is skipped when `config_fn` already ended the session with
@@ -375,6 +381,11 @@ Protocol:
   two length bytes lead to `LD2410_PARSE_PAYLOAD`, or straight to
   `LD2410_PARSE_FOOTER` when the length is 0. The payload leads to
   `LD2410_PARSE_FOOTER`; four matching footer bytes complete the frame.
+- One exception in the footer of an ACK frame: a fourth byte of `0xF5`
+  (`0x01 | 0xF4`, the last ACK byte merged with the first byte of a report)
+  completes the ACK, and the parser continues as if it had already received
+  the first header byte of a report (`[ld2410_protocol.c:parser_step]`). A
+  report frame gets no such exception.
 - A length field of 0 is accepted: the parser delivers a frame with
   `payload_len` 0. `[ld2410.c:ld2410_ack_matches]` rejects such an ACK and
   `[ld2410_protocol.c:ld2410_parse_data_frame]` returns `-ENODATA` for such a

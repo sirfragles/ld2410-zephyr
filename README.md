@@ -152,15 +152,15 @@ of 24 checks each, including 50 configuration sessions per cycle while
 reports were streaming. Other boards and sensor batches were not measured;
 the diagnostics sample tries 250000 by itself when 256000 is refused.
 
-### Known issue: occasional failed session at 9600 baud
+### Leaving configuration mode at low baud rates
 
-In the stress test of the diagnostics sample (50 configuration sessions per
-cycle, opened back to back while reports are streaming) about 2 % of the
-sessions failed at 9600 baud on the test hardware: either a timeout waiting
-for the ACK to "end configuration", or an ACK with a failure status (`-EIO`).
-The next session worked every time. The cause is not known yet. No failure
-was seen in 250 sessions at 250000 baud. Code that opens a session should
-check the return value and try again.
+At 9600 baud the tested sensor does not always send a clean ACK to "end
+configuration". In about 1 % of the sessions it either sent no ACK at all, or
+put the last ACK byte and the first byte of the next report on the line as
+one byte. The driver handles both: the parser accepts the merged byte, and
+`ld2410_config_end()` takes a report that arrives while it waits as proof
+that the sensor has left configuration mode. Measured after the fix: 1550
+back-to-back sessions without a failure (about 14 failed in 1500 before).
 
 In your own code the sequence is `ld2410_set_baud_rate()`, `ld2410_restart()`
 (both in configuration mode), then `ld2410_set_host_baud_rate()` with
