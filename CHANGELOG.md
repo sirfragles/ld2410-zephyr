@@ -40,6 +40,7 @@ for XIAO board (LD2410B, firmware V2.44.25070917).
 
 - Zephyr sensor API: `sensor_sample_fetch()` / `sensor_channel_get()` with
   `SENSOR_CHAN_PROX`, `SENSOR_CHAN_DISTANCE` and driver channels.
+  `sensor_channel_get()` returns `-ENODATA` before the first successful fetch.
 - `ld2410_get_latest_frame()`, `ld2410_set_host_baud_rate()`,
   `ld2410_baud_rate_to_bps()`.
 - Samples `sensor_api` and `diagnostics`; `sample.yaml` for twister.

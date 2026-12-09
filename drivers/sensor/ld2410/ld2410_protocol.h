@@ -88,7 +88,6 @@ extern "C" {
 /* Maximum frame sizes */
 
 #define LD2410_MAX_CMD_FRAME_SIZE      64
-#define LD2410_MAX_ACK_FRAME_SIZE      64
 #define LD2410_MAX_DATA_FRAME_SIZE     64
 
 /* Frame builder */
@@ -109,7 +108,6 @@ int ld2410_build_cmd_frame(uint8_t *buf, uint16_t cmd_word,
 
 /** Parser frame type */
 enum ld2410_frame_type {
-	LD2410_FRAME_NONE,
 	LD2410_FRAME_ACK,
 	LD2410_FRAME_DATA,
 };

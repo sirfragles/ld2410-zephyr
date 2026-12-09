@@ -1118,6 +1118,15 @@ ZTEST(ld2410_protocol, test_parse_firmware_null)
 	zassert_equal(ld2410_parse_firmware_version(&frame, NULL), -EINVAL);
 }
 
+ZTEST(ld2410_protocol, test_parse_null_outputs)
+{
+	struct ld2410_raw_frame frame = { .type = LD2410_FRAME_ACK, .payload_len = 16 };
+
+	zassert_equal(ld2410_parse_read_params(&frame, NULL), -EINVAL);
+	zassert_equal(ld2410_parse_mac_address(&frame, NULL), -EINVAL);
+	zassert_equal(ld2410_parse_distance_resolution(&frame, NULL), -EINVAL);
+}
+
 ZTEST(ld2410_protocol, test_parse_firmware_short)
 {
 	struct ld2410_raw_frame frame = {

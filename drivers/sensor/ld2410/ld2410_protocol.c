@@ -260,8 +260,13 @@ int ld2410_parse_ack_status(const struct ld2410_raw_frame *frame,
 int ld2410_parse_read_params(const struct ld2410_raw_frame *frame,
 			     struct ld2410_config_params *params)
 {
-	int ret = ld2410_parse_ack_status(frame, LD2410_CMD_READ_PARAMS);
+	int ret;
 
+	if (!params) {
+		return -EINVAL;
+	}
+
+	ret = ld2410_parse_ack_status(frame, LD2410_CMD_READ_PARAMS);
 	if (ret) {
 		return ret;
 	}
@@ -336,8 +341,13 @@ int ld2410_parse_firmware_version(const struct ld2410_raw_frame *frame,
 int ld2410_parse_mac_address(const struct ld2410_raw_frame *frame,
 			     struct ld2410_mac_addr *mac)
 {
-	int ret = ld2410_parse_ack_status(frame, LD2410_CMD_GET_MAC);
+	int ret;
 
+	if (!mac) {
+		return -EINVAL;
+	}
+
+	ret = ld2410_parse_ack_status(frame, LD2410_CMD_GET_MAC);
 	if (ret) {
 		return ret;
 	}
@@ -354,8 +364,13 @@ int ld2410_parse_mac_address(const struct ld2410_raw_frame *frame,
 int ld2410_parse_distance_resolution(const struct ld2410_raw_frame *frame,
 				     enum ld2410_distance_resolution *resolution)
 {
-	int ret = ld2410_parse_ack_status(frame, LD2410_CMD_GET_RESOLUTION);
+	int ret;
 
+	if (!resolution) {
+		return -EINVAL;
+	}
+
+	ret = ld2410_parse_ack_status(frame, LD2410_CMD_GET_RESOLUTION);
 	if (ret) {
 		return ret;
 	}

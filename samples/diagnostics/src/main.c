@@ -184,7 +184,7 @@ static void run_cycle(int cycle)
 	struct ld2410_mac_addr mac = {0};
 	struct ld2410_aux_control aux = {0};
 	enum ld2410_distance_resolution res = 0;
-	struct sensor_value prox, dist;
+	struct sensor_value prox = {0}, dist = {0};
 	int basic, eng, ret, bad = 0;
 	int64_t t0;
 
