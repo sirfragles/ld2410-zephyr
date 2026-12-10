@@ -60,6 +60,7 @@ Configuration session:
 
 - `[ld2410.h:ld2410_config_enable]` `int (dev)`: enter configuration mode; `-EALREADY` when the calling thread is already in it.
 - `[ld2410.h:ld2410_config_end]` `int (dev)`: leave configuration mode; `-EPERM` when the calling thread did not enable it. Returns 0 also when the sensor sent no usable ACK but a report arrived after the command, because reports only flow outside configuration mode.
+- `[ld2410.h:ld2410_configure_async]` `int (dev, config_fn, void *user_data, ld2410_done_cb_t done_cb, void *done_user_data)`: queues `ld2410_configure()` on the driver's work queue and returns 0 at once; `config_fn` and `done_cb(dev, result, done_user_data)` run on that queue's thread. `-EINVAL` for a NULL `config_fn`, `-EBUSY` while the previous sequence for this device is pending, `-ENOTSUP` without `CONFIG_LD2410_ASYNC`. `[ld2410.c:ld2410_configure_async]`, `[ld2410.c:ld2410_async_work_fn]`
 - `[ld2410.h:ld2410_configure]` `int (dev, int (*config_fn)(const struct device *, void *), void *user_data)`: enable, run `config_fn`, end. A failed enable returns its error without calling `config_fn`. The end step is skipped when `config_fn` already ended the session with `ld2410_restart()`. Otherwise returns the error of `config_fn` if it failed, else the result of the end step. `[ld2410.c:ld2410_configure]`
 
 Sensor commands (each sends one command and waits for its ACK):
@@ -71,7 +72,7 @@ Sensor commands (each sends one command and waits for its ACK):
 - `[ld2410.h:ld2410_read_firmware_version]` `int (dev, struct ld2410_firmware_version *ver)`
 - `[ld2410.h:ld2410_set_baud_rate]` `int (dev, enum ld2410_baud_rate baud)`
 - `[ld2410.h:ld2410_factory_reset]` `int (dev)`
-- `[ld2410.h:ld2410_restart]` `int (dev)`: inside a configuration session returns 0 also when the ACK did not arrive but the sensor sent again on its own within 2.5 s of the command.
+- `[ld2410.h:ld2410_restart]` `int (dev)`: inside a configuration session returns 0 also when the ACK did not arrive but the sensor sent again on its own within `CONFIG_LD2410_RESTART_WAIT_MS` (default 2500 ms) of the command.
 - `[ld2410.h:ld2410_bluetooth_set]` `int (dev, bool enable)`
 - `[ld2410.h:ld2410_get_mac_address]` `int (dev, struct ld2410_mac_addr *mac)`
 - `[ld2410.h:ld2410_bluetooth_authenticate]` `int (dev, const char *password)`
@@ -132,7 +133,7 @@ Inline helpers (defined in the header, no device access):
 
 The header itself has none: it contains declarations and two pure inline functions. The functions it declares have these effects, implemented in `drivers/sensor/ld2410/ld2410.c`:
 
-- **UART transmit and blocking wait.** Every sensor command writes a command frame with `uart_poll_out()` and blocks the caller for up to `CONFIG_LD2410_CMD_TIMEOUT_MS` (default 300) per attempt, with `CONFIG_LD2410_CMD_RETRIES` (default 2) extra attempts. Pending ACKs are purged before each attempt. `[ld2410.c:ld2410_send_once]`, `[ld2410.c:ld2410_send_cmd]`
+- **UART transmit and blocking wait.** Every sensor command hands a command frame to the UART interrupt, sleeps until it is sent, and then blocks the caller for up to `CONFIG_LD2410_CMD_TIMEOUT_MS` (default 200) per attempt, with `CONFIG_LD2410_CMD_RETRIES` (default 2) extra attempts. Pending ACKs are purged before each attempt. `[ld2410.c:ld2410_send_once]`, `[ld2410.c:ld2410_send_cmd]`
 - **Mutex.** Every command takes the per-device mutex with no timeout. `ld2410_config_enable()` keeps it locked until `ld2410_config_end()` or a successful `ld2410_restart()`. `ld2410_set_host_baud_rate()` takes the same mutex. `[ld2410.c:ld2410_send_cmd]`, `[ld2410.c:ld2410_set_host_baud_rate]`
 - **Sensor state.** Configuration commands change settings stored in the sensor (gates, sensitivities, baud rate, resolution, Bluetooth enable and password, auxiliary control); `ld2410_factory_reset()` restores defaults; `ld2410_restart()` reboots the module, which then needs about a second before it reports again. `ld2410_config_enable()` stops the report stream until the session ends.
 - **Host UART reconfiguration.** `ld2410_set_host_baud_rate()` calls `uart_config_get()` and `uart_configure()` on the bus the sensor is attached to. `[ld2410.c:ld2410_set_host_baud_rate]`

@@ -29,10 +29,15 @@ config LD2410_RX_BUF_SIZE
 
 config LD2410_CMD_TIMEOUT_MS
 	int "Command ACK response timeout (ms)"
-	default 300
+	default 200
 	range 50 10000
 	help
-	  How long to wait for the ACK to one transmission of a command.
+	  How long to wait for the complete ACK, counted from the moment the
+	  command has been sent. The longest time measured on an LD2410B
+	  (firmware V2.44) was 52 ms: the answer to "read parameters" at
+	  9600 baud, 38 bytes that take 40 ms on the line. At 115200 baud
+	  and above no answer took longer than 27 ms. The default leaves
+	  nearly four times the longest measured time.
 
 config LD2410_CMD_RETRIES
 	int "Command retries"
@@ -42,6 +47,62 @@ config LD2410_CMD_RETRIES
 	  How many times a command is sent again when the sensor does not
 	  answer. The sensor misses a command now and then while it is
 	  sending a report.
+
+config LD2410_END_REPORT_WAIT_MS
+	int "Wait for a report after an unanswered end of configuration (ms)"
+	default 250
+	range 100 10000
+	help
+	  The sensor now and then leaves configuration mode without a usable
+	  ACK. ld2410_config_end() then waits this long for a report, which
+	  shows that the session has ended. Reports come every 100 ms at any
+	  baud rate, so the default covers two of them.
+
+config LD2410_RESTART_WAIT_MS
+	int "Wait for the sensor to send again after an unanswered restart (ms)"
+	default 2500
+	range 500 30000
+	help
+	  The sensor restarts while it still sends the ACK, which is cut
+	  short at low baud rates. ld2410_restart() then waits until this
+	  long after the command for the sensor to send on its own. The
+	  tested sensor sends again about 1.3 seconds after the command, at
+	  any baud rate.
+
+config LD2410_RESTART_RX_BYTES
+	int "Bytes that show a restarted sensor at another baud rate"
+	default 16
+	range 4 255
+	help
+	  After a baud rate change the restarted sensor sends at a rate the
+	  host cannot read yet. This many received bytes count as the sensor
+	  sending on its own. A report is 23 bytes; a glitch on the line
+	  while the sensor restarts is one or two.
+
+config LD2410_ASYNC
+	bool "ld2410_configure_async()"
+	help
+	  Adds a work queue thread that runs configuration sequences, so
+	  that ld2410_configure_async() can return at once and report the
+	  result through a callback. One thread serves all sensors.
+
+if LD2410_ASYNC
+
+config LD2410_ASYNC_STACK_SIZE
+	int "Stack size of the configuration work queue thread"
+	default 2048
+	help
+	  The configuration function given to ld2410_configure_async() and
+	  its completion callback run on this stack.
+
+config LD2410_ASYNC_THREAD_PRIORITY
+	int "Priority of the configuration work queue thread"
+	default 7
+	help
+	  Values of zero and above are preemptible, negative values are
+	  cooperative.
+
+endif # LD2410_ASYNC
 
 config LD2410_REPORT_TIMEOUT_MS
 	int "Report age limit (ms)"

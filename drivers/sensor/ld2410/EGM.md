@@ -48,10 +48,17 @@ Configuration session:
   puts a success ACK for `LD2410_CMD_END_CONFIG` into `ack_q` for every report
   it decodes (`[ld2410.c:ld2410_report_ends_config]`), because the sensor
   sometimes leaves configuration mode without a usable ACK. After
-  `-ETIMEDOUT` or `-EIO` it also waits up to `LD2410_END_REPORT_WAIT_MS`
-  (250 ms) for a report received at or after the time the command was sent
-  and returns 0 when there is one (`[ld2410.c:ld2410_report_after]`).
+  `-ETIMEDOUT` or `-EIO` it also waits up to
+  `CONFIG_LD2410_END_REPORT_WAIT_MS` for a report decoded since the watch was
+  armed, just before the command, and returns 0 when there is one
+  (`[ld2410.c:ld2410_watch_arm]`, `[ld2410.c:ld2410_watch_wait]`).
 - `[ld2410.c:ld2410_configure]` - enable, call `config_fn(dev, user_data)`, end.
+- `[ld2410.c:ld2410_configure_async]` - with `CONFIG_LD2410_ASYNC`: `-EINVAL`
+  for a NULL `config_fn`; `-EBUSY` when `async_busy` is already set for this
+  device; otherwise stores the arguments, submits `async_work` to the driver's
+  work queue and returns 0. `[ld2410.c:ld2410_async_work_fn]` calls
+  `ld2410_configure`, clears `async_busy`, then calls the completion callback
+  with the result. Without `CONFIG_LD2410_ASYNC` it returns `-ENOTSUP`.
   A failed enable returns its error without calling `config_fn`; the end step
   is skipped when `config_fn` already ended the session with
   `ld2410_restart()`. Otherwise returns the `config_fn` result if non-zero,
@@ -89,10 +96,11 @@ value" means the frame carries the command word only.
   when the caller owns the configuration session, it also ends that session
   and releases the mutex. On failure the session stays open. After
   `-ETIMEDOUT`, when the caller owns the session, it waits until
-  `LD2410_RESTART_WAIT_MS` (2500 ms) after the command for the sensor to send
-  on its own - a report received at or after the command, or
-  `LD2410_RESTART_RX_BYTES` (16) bytes counted in `rx_count` - and returns 0
-  when it does (`[ld2410.c:ld2410_sends_again]`). The sensor restarts while
+  `CONFIG_LD2410_RESTART_WAIT_MS` after the command for the sensor to send
+  on its own - a report decoded since the watch was armed before the command,
+  or `CONFIG_LD2410_RESTART_RX_BYTES` bytes received after the last attempt
+  timed out - and returns 0 when it does (`[ld2410.c:ld2410_watch_any]`,
+  `[ld2410.c:ld2410_watch_wait]`). The sensor restarts while
   it sends the ACK, which is cut short at low baud rates.
   `[ld2410.c:ld2410_send_cmd]` does not log the timeout of this command;
   `ld2410_restart` logs it when the result stays `-ETIMEDOUT`.
@@ -133,10 +141,20 @@ Internal command helpers (`static` in `ld2410.c`):
   mutex, and hand the matching ACK to the caller. It returns the error of
   `ld2410_build_cmd_frame` (`-EINVAL`, `-ENOMEM`) before it takes the mutex,
   and `-ETIMEDOUT` when no attempt got a matching ACK; it then logs an error.
+  Only `-ETIMEDOUT` is retried: `-EIO` from the transmit guard ends the loop.
   It does not look at the ACK status word.
-- `[ld2410.c:ld2410_send_once]` - one transmission and one wait for the ACK; `0` or
-  `-ETIMEDOUT`. The `CONFIG_LD2410_CMD_TIMEOUT_MS` deadline starts before the
-  blocking transmit, so the wait is the timeout minus the transmit time.
+- `[ld2410.c:ld2410_send_once]` - one transmission and one wait for the ACK; `0`,
+  `-ETIMEDOUT`, or `-EIO` when the UART did not take the frame within
+  `LD2410_TX_GUARD_MS` (1000 ms). It copies the frame to `tx_buf`, enables the
+  TX interrupt and sleeps on `tx_done`. The `CONFIG_LD2410_CMD_TIMEOUT_MS`
+  deadline starts when `tx_done` is given, so it does not include the
+  transmit time.
+- `[ld2410.c:ld2410_watch_arm]`, `[ld2410.c:ld2410_watch_any]`,
+  `[ld2410.c:ld2410_watch_disarm]`, `[ld2410.c:ld2410_watch_wait]` - the
+  watch: the RX thread gives the `evidence` semaphore for every decoded report
+  while `watch` is not `LD2410_WATCH_NONE`, and once when `watch_bytes`
+  reaches `CONFIG_LD2410_RESTART_RX_BYTES` while `watch` is `LD2410_WATCH_ANY`
+  (`[ld2410.c:ld2410_rx_thread_fn]`).
 - `[ld2410.c:ld2410_ack_matches]` - true when the ACK payload has at least 2
   bytes and its command word equals `LD2410_CMD_TO_ACK(cmd_word)`.
 - `[ld2410.c:ld2410_status_cmd]` - `ld2410_send_cmd` followed by
@@ -301,7 +319,13 @@ Types and constants:
 | --- | --- | --- |
 | `LD2410` | `y` | Enables the driver. Depends on `DT_HAS_HILINK_LD2410_ENABLED`, `SERIAL`, `SERIAL_SUPPORT_INTERRUPT`. Selects `UART_INTERRUPT_DRIVEN`, `RING_BUFFER`, `SENSOR`, and `GPIO` when any node has `out-gpios`. |
 | `LD2410_RX_BUF_SIZE` | 256 (64..4096) | RX ring buffer size in bytes. |
-| `LD2410_CMD_TIMEOUT_MS` | 300 (50..10000) | ACK wait per transmission. |
+| `LD2410_CMD_TIMEOUT_MS` | 200 (50..10000) | ACK wait per transmission, from the end of the transmission. |
+| `LD2410_END_REPORT_WAIT_MS` | 250 (100..10000) | Wait for a report after an unanswered end of configuration. |
+| `LD2410_RESTART_WAIT_MS` | 2500 (500..30000) | Wait, from the command, for the sensor to send again after an unanswered restart. |
+| `LD2410_RESTART_RX_BYTES` | 16 (4..255) | Received bytes that count as the sensor sending on its own. |
+| `LD2410_ASYNC` | `n` | Builds `ld2410_configure_async` and its work queue. |
+| `LD2410_ASYNC_STACK_SIZE` | 2048 | Stack of the work queue thread. |
+| `LD2410_ASYNC_THREAD_PRIORITY` | 7 | Priority of the work queue thread. |
 | `LD2410_CMD_RETRIES` | 2 (0..10) | Extra transmissions when no ACK arrives. |
 | `LD2410_REPORT_TIMEOUT_MS` | 2000 | Maximum age of a report returned to callers. |
 | `LD2410_THREAD_STACK_SIZE` | 1024 | RX thread stack size. |
@@ -350,8 +374,10 @@ Concurrency and ownership:
   after the spinlock is released, on the RX thread
   (`[ld2410.c:ld2410_handle_report]`). The callback therefore must not send
   commands that wait for an ACK: ACKs are delivered by that same thread.
-- `[ld2410.c:ld2410_uart_isr]` only moves bytes into the ring buffer, counts
-  overflow in `rx_dropped`, and gives `rx_sem`. No parsing happens in interrupt
+- `[ld2410.c:ld2410_uart_isr]` moves received bytes into the ring buffer,
+  counts overflow in `rx_dropped`, and gives `rx_sem`. When the UART can take
+  data it fills it from `tx_buf`; once the whole frame is taken it disables
+  the TX interrupt and gives `tx_done`. No parsing happens in interrupt
   context.
 - `[ld2410.c:ld2410_data.rx_sem]` is a binary semaphore (initial count 0, limit
   1, set in `[ld2410.c:ld2410_init]`). Several gives before the RX thread runs
@@ -466,12 +492,17 @@ Build and init:
   It runs forever. It is created only after the UART callback has been set, so
   a failed callback step leaves no thread running.
 - UART: installs `ld2410_uart_isr` as the UART IRQ callback and enables RX
-  interrupts (`[ld2410.c:ld2410_init]`). Commands are transmitted with blocking
-  `uart_poll_out`, one byte at a time (`[ld2410.c:ld2410_send_once]`).
+  interrupts (`[ld2410.c:ld2410_init]`). Commands are transmitted by the ISR
+  with `uart_fifo_fill` while the TX interrupt is enabled
+  (`[ld2410.c:ld2410_send_once]`, `[ld2410.c:ld2410_uart_isr]`).
+- Threads: with `CONFIG_LD2410_ASYNC`, the first device to initialise starts
+  one work queue thread, `ld2410_async`, shared by all devices
+  (`[ld2410.c:ld2410_init]`).
   `[ld2410.c:ld2410_set_host_baud_rate]` calls `uart_configure` on the bus UART.
 - Blocking: a command blocks the caller for up to
-  `(CONFIG_LD2410_CMD_RETRIES + 1) * CONFIG_LD2410_CMD_TIMEOUT_MS`, plus any
-  time spent waiting for the device mutex (`[ld2410.c:ld2410_send_cmd]`).
+  `(CONFIG_LD2410_CMD_RETRIES + 1) * CONFIG_LD2410_CMD_TIMEOUT_MS`, plus the
+  transmit time and any time spent waiting for the device mutex
+  (`[ld2410.c:ld2410_send_cmd]`).
 - GPIO: configures `out-gpios` as an input at init
   (`[ld2410.c:ld2410_init]`).
   `[ld2410.c:ld2410_out_pin_set_interrupt]` adds a callback to the GPIO port and

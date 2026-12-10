@@ -33,6 +33,8 @@ static bool fake_stale_ack;    /* answer with an ACK for another command first *
 static int fake_end_mode;      /* how "end configuration" is answered, see fake_end() */
 static int fake_restart_mode;  /* how "restart" is answered, see fake_restart() */
 static int cmds_seen;
+static uint8_t last_cmd[64];   /* the last complete command frame */
+static size_t last_cmd_len;
 
 static const uint8_t basic_frame[] = {
 	0xF4, 0xF3, 0xF2, 0xF1, 0x0D, 0x00, 0x02, 0xAA, 0x03, 0x4E, 0x00, 0x3C,
@@ -157,6 +159,8 @@ static void fake_on_tx(const struct device *dev, size_t size, void *user)
 
 	uint16_t cmd = txbuf[6] | (txbuf[7] << 8);
 
+	last_cmd_len = MIN(txlen, sizeof(last_cmd));
+	memcpy(last_cmd, txbuf, last_cmd_len);
 	txlen = 0;
 	cmds_seen++;
 	if (fake_silent) {
@@ -488,6 +492,120 @@ ZTEST(ld2410_driver, test_session_rules)
 static int restart_fn(const struct device *dev, void *user)
 {
 	return ld2410_restart(dev);
+}
+
+/* The command goes out through the UART interrupt: whole and in order. */
+ZTEST(ld2410_driver, test_command_frame_on_the_wire)
+{
+	static const uint8_t expected[] = {
+		0xFD, 0xFC, 0xFB, 0xFA, 0x14, 0x00, 0x60, 0x00,
+		0x00, 0x00, 0x08, 0x00, 0x00, 0x00,
+		0x01, 0x00, 0x08, 0x00, 0x00, 0x00,
+		0x02, 0x00, 0x05, 0x00, 0x00, 0x00,
+		0x04, 0x03, 0x02, 0x01,
+	};
+
+	zassert_ok(ld2410_config_enable(sensor));
+	zassert_ok(ld2410_set_max_gate_and_duration(sensor, 8, 8, 5));
+	zassert_equal(last_cmd_len, sizeof(expected));
+	zassert_mem_equal(last_cmd, expected, sizeof(expected));
+	zassert_ok(ld2410_config_end(sensor));
+}
+
+/* The waits end when the proof arrives, not when their time is up. */
+ZTEST(ld2410_driver, test_end_wait_ends_on_the_report)
+{
+	int64_t t0;
+
+	zassert_ok(ld2410_config_enable(sensor));
+	fake_end_mode = END_FAILURE_STATUS;
+	t0 = k_uptime_get();
+	zassert_ok(ld2410_config_end(sensor));
+	zassert_true(k_uptime_get() - t0 < CONFIG_LD2410_END_REPORT_WAIT_MS / 2,
+		     "took %lld ms", k_uptime_get() - t0);
+}
+
+ZTEST(ld2410_driver, test_restart_wait_ends_when_the_sensor_sends)
+{
+	int64_t took;
+
+	for (int mode = RESTART_CUT_THEN_REPORTS; mode <= RESTART_CUT_THEN_OTHER_RATE; mode++) {
+		int64_t t0;
+
+		zassert_ok(ld2410_config_enable(sensor));
+		fake_restart_mode = mode;
+		t0 = k_uptime_get();
+		zassert_ok(ld2410_restart(sensor));
+		took = k_uptime_get() - t0;
+		/* the fake sensor sends again 1300 ms after the command */
+		zassert_true(took >= 1300 && took < 1500, "mode %d took %lld ms", mode, took);
+		fake_restart_mode = RESTART_NORMAL;
+		k_msleep(50);
+	}
+}
+
+/* ld2410_configure_async() */
+static K_SEM_DEFINE(async_done, 0, 10);
+static int async_result;
+static const struct device *async_dev;
+static void *async_user;
+static k_tid_t async_thread;
+
+static void on_async_done(const struct device *dev, int result, void *user)
+{
+	async_dev = dev;
+	async_result = result;
+	async_user = user;
+	async_thread = k_current_get();
+	k_sem_give(&async_done);
+}
+
+static int async_read_fn(const struct device *dev, void *user)
+{
+	return ld2410_read_firmware_version(dev, user);
+}
+
+static int async_slow_fn(const struct device *dev, void *user)
+{
+	k_msleep(100);
+	return -ECANCELED;
+}
+
+ZTEST(ld2410_driver, test_configure_async)
+{
+	struct ld2410_firmware_version ver = {0};
+
+	k_sem_reset(&async_done);
+	zassert_equal(ld2410_configure_async(sensor, NULL, NULL, on_async_done, NULL), -EINVAL);
+
+	zassert_ok(ld2410_configure_async(sensor, async_read_fn, &ver, on_async_done,
+					  (void *)0x55));
+	zassert_ok(k_sem_take(&async_done, K_MSEC(1000)));
+	zassert_ok(async_result);
+	zassert_equal(async_dev, sensor);
+	zassert_equal(async_user, (void *)0x55);
+	zassert_not_equal(async_thread, k_current_get(), "must not run on the caller");
+	zassert_equal(ver.major, 1);
+	zassert_equal(cmds_seen, 3, "enable, read, end");
+}
+
+ZTEST(ld2410_driver, test_configure_async_busy_and_error)
+{
+	k_sem_reset(&async_done);
+	zassert_ok(ld2410_configure_async(sensor, async_slow_fn, NULL, on_async_done, NULL));
+	zassert_equal(ld2410_configure_async(sensor, async_slow_fn, NULL, on_async_done, NULL),
+		      -EBUSY);
+	zassert_ok(k_sem_take(&async_done, K_MSEC(1000)));
+	zassert_equal(async_result, -ECANCELED, "the result of config_fn is passed on");
+
+	/* free again, also without a completion callback */
+	zassert_ok(ld2410_configure_async(sensor, async_slow_fn, NULL, NULL, NULL));
+	k_msleep(300);
+	zassert_ok(ld2410_configure_async(sensor, async_read_fn,
+					  &(struct ld2410_firmware_version){0},
+					  on_async_done, NULL));
+	zassert_ok(k_sem_take(&async_done, K_MSEC(1000)));
+	zassert_ok(async_result);
 }
 
 /* The ACK to "restart" is cut short, then the sensor sends reports again. */

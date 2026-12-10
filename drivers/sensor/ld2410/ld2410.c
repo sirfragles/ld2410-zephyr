@@ -52,8 +52,18 @@ struct ld2410_data {
 	k_tid_t cfg_owner;
 	struct k_msgq ack_q;
 	atomic_t end_pending; /* config_end() is waiting for its ACK */
-	atomic_t rx_count;    /* bytes received, wraps */
 	char ack_q_buf[2 * sizeof(struct ld2410_raw_frame)];
+
+	/* Command frame being sent by the ISR */
+	uint8_t tx_buf[LD2410_MAX_CMD_FRAME_SIZE];
+	size_t tx_len;
+	size_t tx_pos;
+	struct k_sem tx_done;
+
+	/* Proof that the sensor sends on its own, see ld2410_watch_arm() */
+	atomic_t watch;
+	atomic_t watch_bytes;
+	struct k_sem evidence;
 
 	/* Latest report and user callback, shared with the RX thread */
 	struct k_spinlock frame_lock;
@@ -66,20 +76,27 @@ struct ld2410_data {
 	/* Report taken by sensor_sample_fetch(), guarded by frame_lock */
 	struct ld2410_frame fetched;
 	bool have_fetched;
+
+#ifdef CONFIG_LD2410_ASYNC
+	const struct device *dev;
+	struct k_work async_work;
+	atomic_t async_busy;
+	int (*async_fn)(const struct device *dev, void *user_data);
+	void *async_user;
+	ld2410_done_cb_t async_done;
+	void *async_done_user;
+#endif
 };
 
-/* How long config_end() waits for a report when the ACK was not usable */
-#define LD2410_END_REPORT_WAIT_MS 250
+/* What the RX thread reports through the 'evidence' semaphore */
+enum ld2410_watch {
+	LD2410_WATCH_NONE,
+	LD2410_WATCH_REPORT, /* a decoded report */
+	LD2410_WATCH_ANY,    /* a report, or a run of bytes of any kind */
+};
 
-/* How long restart() waits, from the command, for the sensor to send again
- * when the ACK was not usable. The tested sensor needs about 1.3 s.
- */
-#define LD2410_RESTART_WAIT_MS 2500
-
-/* Bytes that count as a sensor sending on its own. One report is 23 bytes,
- * a glitch on the line while the sensor restarts is one or two.
- */
-#define LD2410_RESTART_RX_BYTES 16
+/* Only expires when the UART never asks for data to send */
+#define LD2410_TX_GUARD_MS 1000
 
 /* UART ISR callback */
 
@@ -107,6 +124,49 @@ static void ld2410_uart_isr(const struct device *uart_dev, void *user_data)
 		}
 		k_sem_give(&data->rx_sem);
 	}
+
+	if (uart_irq_tx_ready(uart_dev)) {
+		if (data->tx_pos < data->tx_len) {
+			data->tx_pos += uart_fifo_fill(uart_dev, &data->tx_buf[data->tx_pos],
+						       data->tx_len - data->tx_pos);
+		} else {
+			/* The UART has taken the whole frame */
+			uart_irq_tx_disable(uart_dev);
+			k_sem_give(&data->tx_done);
+		}
+	}
+}
+
+/* Proof that the sensor sends on its own.
+ *
+ * In configuration mode the sensor only answers commands. A command that takes
+ * the sensor out of configuration mode can lose its ACK, and the sensor then
+ * shows what happened by sending again. A thread that waits for that arms the
+ * watch, and the RX thread gives 'evidence' when it sees what was asked for.
+ */
+static void ld2410_watch_arm(struct ld2410_data *data, enum ld2410_watch what)
+{
+	atomic_set(&data->watch, LD2410_WATCH_NONE);
+	k_sem_reset(&data->evidence);
+	atomic_set(&data->watch_bytes, 0);
+	atomic_set(&data->watch, what);
+}
+
+/* Also count bytes from now on. Evidence already given stays. */
+static void ld2410_watch_any(struct ld2410_data *data)
+{
+	atomic_set(&data->watch_bytes, 0);
+	atomic_set(&data->watch, LD2410_WATCH_ANY);
+}
+
+static void ld2410_watch_disarm(struct ld2410_data *data)
+{
+	atomic_set(&data->watch, LD2410_WATCH_NONE);
+}
+
+static bool ld2410_watch_wait(struct ld2410_data *data, k_timeout_t timeout)
+{
+	return k_sem_take(&data->evidence, timeout) == 0;
 }
 
 /* RX processing thread */
@@ -174,7 +234,11 @@ static void ld2410_rx_thread_fn(void *p1, void *p2, void *p3)
 		}
 
 		while (ring_buf_get(&data->rx_ring, &byte, 1) == 1) {
-			atomic_inc(&data->rx_count);
+			if (atomic_get(&data->watch) == LD2410_WATCH_ANY &&
+			    atomic_inc(&data->watch_bytes) + 1 ==
+				    CONFIG_LD2410_RESTART_RX_BYTES) {
+				k_sem_give(&data->evidence);
+			}
 			if (!ld2410_parser_feed(&data->parser, byte, &frame)) {
 				continue;
 			}
@@ -184,6 +248,9 @@ static void ld2410_rx_thread_fn(void *p1, void *p2, void *p3)
 				}
 			} else {
 				ld2410_handle_report(dev, &frame);
+				if (atomic_get(&data->watch) != LD2410_WATCH_NONE) {
+					k_sem_give(&data->evidence);
+				}
 				ld2410_report_ends_config(data, &frame);
 			}
 		}
@@ -205,14 +272,27 @@ static int ld2410_send_once(const struct device *dev, const uint8_t *frame_buf,
 {
 	const struct ld2410_config *config = dev->config;
 	struct ld2410_data *data = dev->data;
-	k_timepoint_t end = sys_timepoint_calc(K_MSEC(CONFIG_LD2410_CMD_TIMEOUT_MS));
+	k_timepoint_t end;
 
 	/* Drop ACKs left over from an earlier command */
 	k_msgq_purge(&data->ack_q);
 
-	for (int i = 0; i < frame_len; i++) {
-		uart_poll_out(config->uart_dev, frame_buf[i]);
+	/* The ISR sends the frame; sleep until the UART has taken all of it */
+	memcpy(data->tx_buf, frame_buf, frame_len);
+	data->tx_pos = 0;
+	data->tx_len = frame_len;
+	k_sem_reset(&data->tx_done);
+	uart_irq_tx_enable(config->uart_dev);
+	if (k_sem_take(&data->tx_done, K_MSEC(LD2410_TX_GUARD_MS)) != 0) {
+		uart_irq_tx_disable(config->uart_dev);
+		LOG_ERR("UART did not send the command");
+		return -EIO;
 	}
+
+	/* The time allowed for the ACK starts when the command is out, so it
+	 * does not depend on how long the command takes at this baud rate.
+	 */
+	end = sys_timepoint_calc(K_MSEC(CONFIG_LD2410_CMD_TIMEOUT_MS));
 
 	/* An ACK for another command is a late answer: keep waiting */
 	while (k_msgq_get(&data->ack_q, ack, sys_timepoint_timeout(end)) == 0) {
@@ -247,7 +327,7 @@ static int ld2410_send_cmd(const struct device *dev, uint16_t cmd_word,
 	 */
 	for (int attempt = 0; attempt <= CONFIG_LD2410_CMD_RETRIES; attempt++) {
 		ret = ld2410_send_once(dev, frame_buf, frame_len, cmd_word, ack);
-		if (ret == 0) {
+		if (ret != -ETIMEDOUT) {
 			break;
 		}
 		LOG_DBG("No ACK to cmd 0x%04X (attempt %d)", cmd_word, attempt + 1);
@@ -256,7 +336,7 @@ static int ld2410_send_cmd(const struct device *dev, uint16_t cmd_word,
 	k_mutex_unlock(&data->lock);
 
 	/* restart() reports its own timeout: it has a second way to find out */
-	if (ret && cmd_word != LD2410_CMD_RESTART) {
+	if (ret == -ETIMEDOUT && cmd_word != LD2410_CMD_RESTART) {
 		LOG_ERR("Timeout waiting for ACK to cmd 0x%04X", cmd_word);
 	}
 
@@ -339,35 +419,16 @@ int ld2410_config_enable(const struct device *dev)
 	return 0;
 }
 
-/* True when a report arrives at or after 'since', waiting up to wait_ms for it. */
-static bool ld2410_report_after(struct ld2410_data *data, int64_t since, int wait_ms)
-{
-	k_timepoint_t end = sys_timepoint_calc(K_MSEC(wait_ms));
-
-	while (true) {
-		bool seen = false;
-
-		K_SPINLOCK(&data->frame_lock) {
-			seen = data->have_latest && data->latest_ms >= since;
-		}
-		if (seen || sys_timepoint_expired(end)) {
-			return seen;
-		}
-		k_msleep(10);
-	}
-}
-
 int ld2410_config_end(const struct device *dev)
 {
 	struct ld2410_data *data = dev->data;
-	int64_t sent;
 	int ret;
 
 	if (data->cfg_owner != k_current_get()) {
 		return -EPERM;
 	}
 
-	sent = k_uptime_get();
+	ld2410_watch_arm(data, LD2410_WATCH_REPORT);
 	atomic_set(&data->end_pending, 1);
 	ret = ld2410_status_cmd(dev, LD2410_CMD_END_CONFIG, NULL, 0);
 	atomic_clear(&data->end_pending);
@@ -379,10 +440,11 @@ int ld2410_config_end(const struct device *dev)
 	 * mode. A report received after the command was sent settles it.
 	 */
 	if ((ret == -ETIMEDOUT || ret == -EIO) &&
-	    ld2410_report_after(data, sent, LD2410_END_REPORT_WAIT_MS)) {
+	    ld2410_watch_wait(data, K_MSEC(CONFIG_LD2410_END_REPORT_WAIT_MS))) {
 		LOG_DBG("End of config confirmed by a report (%d)", ret);
 		ret = 0;
 	}
+	ld2410_watch_disarm(data);
 
 	data->cfg_owner = NULL;
 	k_mutex_unlock(&data->lock);
@@ -415,6 +477,59 @@ int ld2410_configure(const struct device *dev,
 	}
 
 	return ret ? ret : end_ret;
+}
+
+#ifdef CONFIG_LD2410_ASYNC
+/* One queue for all sensors: its thread sleeps while a command waits */
+static K_THREAD_STACK_DEFINE(ld2410_async_stack, CONFIG_LD2410_ASYNC_STACK_SIZE);
+static struct k_work_q ld2410_async_q;
+static bool ld2410_async_started;
+
+static void ld2410_async_work_fn(struct k_work *work)
+{
+	struct ld2410_data *data = CONTAINER_OF(work, struct ld2410_data, async_work);
+	ld2410_done_cb_t done = data->async_done;
+	void *done_user = data->async_done_user;
+	int ret = ld2410_configure(data->dev, data->async_fn, data->async_user);
+
+	/* Free before the callback, so that it can start the next sequence */
+	atomic_clear(&data->async_busy);
+	if (done) {
+		done(data->dev, ret, done_user);
+	}
+}
+#endif /* CONFIG_LD2410_ASYNC */
+
+int ld2410_configure_async(const struct device *dev,
+			   int (*config_fn)(const struct device *dev, void *user_data),
+			   void *user_data, ld2410_done_cb_t done_cb, void *done_user_data)
+{
+#ifdef CONFIG_LD2410_ASYNC
+	struct ld2410_data *data = dev->data;
+
+	if (!config_fn) {
+		return -EINVAL;
+	}
+	if (!atomic_cas(&data->async_busy, 0, 1)) {
+		return -EBUSY;
+	}
+
+	data->async_fn = config_fn;
+	data->async_user = user_data;
+	data->async_done = done_cb;
+	data->async_done_user = done_user_data;
+	k_work_submit_to_queue(&ld2410_async_q, &data->async_work);
+
+	return 0;
+#else
+	ARG_UNUSED(dev);
+	ARG_UNUSED(config_fn);
+	ARG_UNUSED(user_data);
+	ARG_UNUSED(done_cb);
+	ARG_UNUSED(done_user_data);
+
+	return -ENOTSUP;
+#endif
 }
 
 /* Public API: configuration commands */
@@ -528,55 +643,43 @@ int ld2410_factory_reset(const struct device *dev)
 	return ld2410_status_cmd(dev, LD2410_CMD_FACTORY_RESET, NULL, 0);
 }
 
-/* True when the sensor starts to send on its own before 'end': a report
- * received at or after 'since', or a run of bytes that are not a report (the
- * sensor sends at another rate after a baud rate change).
- */
-static bool ld2410_sends_again(struct ld2410_data *data, int64_t since, k_timepoint_t end)
-{
-	atomic_val_t start = atomic_get(&data->rx_count);
-
-	while (true) {
-		bool seen = false;
-
-		K_SPINLOCK(&data->frame_lock) {
-			seen = data->have_latest && data->latest_ms >= since;
-		}
-		if (seen || (uint32_t)(atomic_get(&data->rx_count) - start) >=
-			    LD2410_RESTART_RX_BYTES) {
-			return true;
-		}
-		if (sys_timepoint_expired(end)) {
-			return false;
-		}
-		k_msleep(10);
-	}
-}
-
 int ld2410_restart(const struct device *dev)
 {
 	struct ld2410_data *data = dev->data;
-	int64_t sent = k_uptime_get();
-	k_timepoint_t end = sys_timepoint_calc(K_MSEC(LD2410_RESTART_WAIT_MS));
-	int ret = ld2410_status_cmd(dev, LD2410_CMD_RESTART, NULL, 0);
+	bool owner = data->cfg_owner == k_current_get();
+	k_timepoint_t end = sys_timepoint_calc(K_MSEC(CONFIG_LD2410_RESTART_WAIT_MS));
+	int ret;
+
+	if (owner) {
+		ld2410_watch_arm(data, LD2410_WATCH_REPORT);
+	}
+	ret = ld2410_status_cmd(dev, LD2410_CMD_RESTART, NULL, 0);
 
 	/* The sensor restarts while it still sends the ACK. At low baud rates
 	 * the ACK is cut short and never arrives. In configuration mode the
 	 * sensor only answers commands, so a sensor that sends on its own
-	 * after the command has restarted. This needs a configuration session:
-	 * outside of one the sensor sends reports all the time.
+	 * after the command has restarted: a report, or a run of bytes that
+	 * are not a report when the baud rate was changed. Bytes only count
+	 * from here on, so that the cut ACK is not taken for them. This needs
+	 * a configuration session: outside of one the sensor sends reports
+	 * all the time.
 	 */
-	if (ret == -ETIMEDOUT && data->cfg_owner == k_current_get() &&
-	    ld2410_sends_again(data, sent, end)) {
-		LOG_DBG("Restart confirmed by the sensor sending again");
-		ret = 0;
+	if (ret == -ETIMEDOUT && owner) {
+		ld2410_watch_any(data);
+		if (ld2410_watch_wait(data, sys_timepoint_timeout(end))) {
+			LOG_DBG("Restart confirmed by the sensor sending again");
+			ret = 0;
+		}
+	}
+	if (owner) {
+		ld2410_watch_disarm(data);
 	}
 	if (ret == -ETIMEDOUT) {
 		LOG_ERR("Timeout waiting for ACK to cmd 0x%04X", LD2410_CMD_RESTART);
 	}
 
 	/* The sensor leaves config mode when it restarts */
-	if (ret == 0 && data->cfg_owner == k_current_get()) {
+	if (ret == 0 && owner) {
 		data->cfg_owner = NULL;
 		k_mutex_unlock(&data->lock);
 	}
@@ -904,6 +1007,8 @@ static int ld2410_init(const struct device *dev)
 	ring_buf_init(&data->rx_ring, sizeof(data->rx_ring_buf), data->rx_ring_buf);
 	ld2410_parser_init(&data->parser);
 	k_sem_init(&data->rx_sem, 0, 1);
+	k_sem_init(&data->tx_done, 0, 1);
+	k_sem_init(&data->evidence, 0, 1);
 	k_mutex_init(&data->lock);
 	k_msgq_init(&data->ack_q, data->ack_q_buf, sizeof(struct ld2410_raw_frame), 2);
 
@@ -924,6 +1029,19 @@ static int ld2410_init(const struct device *dev)
 	k_thread_name_set(&data->rx_thread, dev->name);
 
 	uart_irq_rx_enable(config->uart_dev);
+
+#ifdef CONFIG_LD2410_ASYNC
+	data->dev = dev;
+	k_work_init(&data->async_work, ld2410_async_work_fn);
+	if (!ld2410_async_started) {
+		ld2410_async_started = true;
+		k_work_queue_init(&ld2410_async_q);
+		k_work_queue_start(&ld2410_async_q, ld2410_async_stack,
+				   K_THREAD_STACK_SIZEOF(ld2410_async_stack),
+				   CONFIG_LD2410_ASYNC_THREAD_PRIORITY, NULL);
+		k_thread_name_set(k_work_queue_thread_get(&ld2410_async_q), "ld2410_async");
+	}
+#endif
 
 	return 0;
 }

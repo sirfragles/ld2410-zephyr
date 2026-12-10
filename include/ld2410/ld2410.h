@@ -364,7 +364,7 @@ int ld2410_factory_reset(const struct device *dev);
  * The sensor restarts while it still sends the ACK, and at low baud rates the
  * ACK is cut short. Inside a configuration session a sensor that sends again
  * on its own after the command also counts as success; the call then takes
- * up to 2.5 seconds.
+ * up to CONFIG_LD2410_RESTART_WAIT_MS.
  *
  * @param dev  Pointer to the LD2410 device.
  * @retval 0          Success.
@@ -532,6 +532,39 @@ int ld2410_get_latest_frame(const struct device *dev, struct ld2410_frame *frame
 int ld2410_configure(const struct device *dev,
 		     int (*config_fn)(const struct device *dev, void *user_data),
 		     void *user_data);
+
+/**
+ * @brief Called when a sequence started by ld2410_configure_async() is done.
+ *
+ * Runs on the driver's work queue thread.
+ *
+ * @param dev        Pointer to the LD2410 device.
+ * @param result     What ld2410_configure() returned.
+ * @param user_data  The done_user_data given to ld2410_configure_async().
+ */
+typedef void (*ld2410_done_cb_t)(const struct device *dev, int result, void *user_data);
+
+/**
+ * @brief Run a configuration sequence without blocking the caller.
+ *
+ * Hands ld2410_configure() to the driver's work queue and returns at once.
+ * config_fn and done_cb run on that queue's thread, not on the caller's.
+ * One sequence per sensor can be pending; done_cb may start the next one.
+ * Needs CONFIG_LD2410_ASYNC.
+ *
+ * @param dev             Pointer to the LD2410 device.
+ * @param config_fn       Function containing configuration commands.
+ * @param user_data       Passed to config_fn.
+ * @param done_cb         Called with the result, or NULL.
+ * @param done_user_data  Passed to done_cb.
+ * @retval 0        Sequence queued.
+ * @retval -EINVAL  config_fn is NULL.
+ * @retval -EBUSY   The previous sequence for this sensor has not finished.
+ * @retval -ENOTSUP CONFIG_LD2410_ASYNC is not enabled.
+ */
+int ld2410_configure_async(const struct device *dev,
+			   int (*config_fn)(const struct device *dev, void *user_data),
+			   void *user_data, ld2410_done_cb_t done_cb, void *done_user_data);
 
 /* OUT pin: hardware presence GPIO.
  *
