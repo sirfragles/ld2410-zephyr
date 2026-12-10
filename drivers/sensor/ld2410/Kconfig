@@ -29,10 +29,15 @@ config LD2410_RX_BUF_SIZE
 
 config LD2410_CMD_TIMEOUT_MS
 	int "Command ACK response timeout (ms)"
-	default 300
+	default 200
 	range 50 10000
 	help
-	  How long to wait for the ACK to one transmission of a command.
+	  How long to wait for the complete ACK, counted from the moment the
+	  command has been sent. The longest time measured on an LD2410B
+	  (firmware V2.44) was 52 ms: the answer to "read parameters" at
+	  9600 baud, 38 bytes that take 40 ms on the line. At 115200 baud
+	  and above no answer took longer than 27 ms. The default leaves
+	  nearly four times the longest measured time.
 
 config LD2410_CMD_RETRIES
 	int "Command retries"
@@ -42,6 +47,124 @@ config LD2410_CMD_RETRIES
 	  How many times a command is sent again when the sensor does not
 	  answer. The sensor misses a command now and then while it is
 	  sending a report.
+
+config LD2410_END_REPORT_WAIT_MS
+	int "Wait for a report after an unanswered end of configuration (ms)"
+	default 250
+	range 100 10000
+	help
+	  The sensor now and then leaves configuration mode without a usable
+	  ACK. ld2410_config_end() then waits this long for a report, which
+	  shows that the session has ended. Reports come every 100 ms at any
+	  baud rate, so the default covers two of them.
+
+config LD2410_RESTART_WAIT_MS
+	int "Wait for the sensor to send again after an unanswered restart (ms)"
+	default 2500
+	range 500 30000
+	help
+	  The sensor restarts while it still sends the ACK, which is cut
+	  short at low baud rates. ld2410_restart() then waits until this
+	  long after the command for the sensor to send on its own. The
+	  tested sensor sends again about 1.3 seconds after the command, at
+	  any baud rate.
+
+config LD2410_RESTART_RX_BYTES
+	int "Bytes that show a restarted sensor at another baud rate"
+	default 16
+	range 4 255
+	help
+	  After a baud rate change the restarted sensor sends at a rate the
+	  host cannot read yet. This many received bytes count as the sensor
+	  sending on its own. A report is 23 bytes; a glitch on the line
+	  while the sensor restarts is one or two.
+
+config LD2410_ASYNC
+	bool "ld2410_configure_async()"
+	help
+	  Adds a work queue thread that runs configuration sequences, so
+	  that ld2410_configure_async() can return at once and report the
+	  result through a callback. One thread serves all sensors.
+
+if LD2410_ASYNC
+
+config LD2410_ASYNC_STACK_SIZE
+	int "Stack size of the configuration work queue thread"
+	default 2048
+	help
+	  The configuration function given to ld2410_configure_async() and
+	  its completion callback run on this stack.
+
+config LD2410_ASYNC_THREAD_PRIORITY
+	int "Priority of the configuration work queue thread"
+	default 7
+	help
+	  Values of zero and above are preemptible, negative values are
+	  cooperative.
+
+endif # LD2410_ASYNC
+
+config LD2410_DT_SETTINGS_AT_BOOT
+	bool "Apply the settings from the devicetree after start-up"
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),max-moving-gate)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),max-static-gate)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),no-one-duration)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),moving-sensitivity)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),static-sensitivity)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),distance-resolution-cm)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),engineering-mode)
+	select LD2410_ASYNC
+	help
+	  The driver reads the configuration of the sensor after start-up
+	  and writes the settings given in the devicetree that differ. This
+	  runs on the configuration work queue, so the system does not wait
+	  for it, and a sensor that does not answer is logged and does not
+	  stop the device from working. Without this option call
+	  ld2410_apply_dt_settings() yourself.
+
+config LD2410_DT_SETTINGS_DELAY_MS
+	int "Delay before the devicetree settings are applied (ms)"
+	default 1000
+	range 0 60000
+	help
+	  The sensor needs about a second after power-up, or after a
+	  restart, before it answers commands. The same delay is used
+	  before another attempt.
+
+choice LD2410_TRIGGER_MODE
+	prompt "OUT pin trigger"
+	default LD2410_TRIGGER_NONE
+	help
+	  How sensor_trigger_set() calls the handler when the OUT pin of the
+	  sensor changes. Needs "out-gpios" in the devicetree.
+
+config LD2410_TRIGGER_NONE
+	bool "No trigger"
+
+config LD2410_TRIGGER_GLOBAL_THREAD
+	bool "Handler on the system work queue"
+	depends on GPIO
+	select LD2410_TRIGGER
+
+config LD2410_TRIGGER_OWN_THREAD
+	bool "Handler on a thread of the driver"
+	depends on GPIO
+	select LD2410_TRIGGER
+
+endchoice
+
+config LD2410_TRIGGER
+	bool
+
+config LD2410_TRIGGER_THREAD_STACK_SIZE
+	int "Stack size of the trigger thread"
+	depends on LD2410_TRIGGER_OWN_THREAD
+	default 1024
+
+config LD2410_TRIGGER_THREAD_PRIORITY
+	int "Priority of the trigger thread"
+	depends on LD2410_TRIGGER_OWN_THREAD
+	default 10
 
 config LD2410_REPORT_TIMEOUT_MS
 	int "Report age limit (ms)"

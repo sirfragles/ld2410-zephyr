@@ -6,6 +6,8 @@
  * without hardware.
  */
 
+#include <zephyr/dt-bindings/gpio/gpio.h>
+
 / {
 	euart0: uart-emul {
 		compatible = "zephyr,uart-emul";
@@ -14,8 +16,29 @@
 		rx-fifo-size = <256>;
 		tx-fifo-size = <256>;
 
+		/* The settings are those the fake sensor reports: nothing to write */
 		ld2410: ld2410 {
 			compatible = "hilink,ld2410";
+			max-moving-gate = <8>;
+			max-static-gate = <8>;
+			no-one-duration = <5>;
+			moving-sensitivity = <50 50 40 30 20 15 15 15 15>;
+			static-sensitivity = <0 0 40 40 30 30 20 20 20>;
+			distance-resolution-cm = <20>;
+		};
+	};
+
+	/* A second sensor with its OUT pin on an emulated GPIO, for the trigger */
+	euart1: uart-emul-1 {
+		compatible = "zephyr,uart-emul";
+		status = "okay";
+		current-speed = <256000>;
+		rx-fifo-size = <256>;
+		tx-fifo-size = <256>;
+
+		ld2410_out: ld2410 {
+			compatible = "hilink,ld2410";
+			out-gpios = <&gpio0 5 GPIO_ACTIVE_HIGH>;
 		};
 	};
 };

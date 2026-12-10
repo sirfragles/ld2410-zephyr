@@ -31,6 +31,7 @@ All entries are in `ld2410.h` unless another file is named.
 ### Enumerations
 
 - `[ld2410.h:enum ld2410_sensor_channel]`: `LD2410_CHAN_TARGET_STATE` (= `SENSOR_CHAN_PRIV_START`; an `enum ld2410_target_state` value in `val1`), `LD2410_CHAN_MOVING_DISTANCE` and `LD2410_CHAN_STATIC_DISTANCE` (metres), `LD2410_CHAN_MOVING_ENERGY` and `LD2410_CHAN_STATIC_ENERGY` (0-100 in `val1`). The driver also serves the standard `SENSOR_CHAN_PROX` (1 when any target is present, else 0) and `SENSOR_CHAN_DISTANCE` (detection distance in metres).
+- `[ld2410.h:enum ld2410_sensor_attribute]`: for `sensor_attr_set()` / `sensor_attr_get()` with `SENSOR_CHAN_ALL`, value in `val1`. `LD2410_ATTR_MAX_MOVING_GATE` (= `SENSOR_ATTR_PRIV_START`) and `LD2410_ATTR_MAX_STATIC_GATE` 2-8, `LD2410_ATTR_NO_ONE_DURATION` 0-65535 s, `LD2410_ATTR_DISTANCE_RESOLUTION` 20 or 75 (takes effect after `ld2410_restart()`), `LD2410_ATTR_ENGINEERING_MODE` 0 or 1 (read from the latest report), and the macros `LD2410_ATTR_MOVING_SENSITIVITY(gate)` / `LD2410_ATTR_STATIC_SENSITIVITY(gate)` for gate 0-8, value 0-100. Errors: `-ENOTSUP` for another channel or attribute, `-EINVAL` for a value out of range, otherwise those of `ld2410_configure()`. Each call blocks for one configuration session, or uses the open session of the calling thread.
 - `[ld2410.h:enum ld2410_target_state]`: `LD2410_TARGET_NONE` 0x00 (no target), `_MOVING` 0x01 (moving target), `_STATIONARY` 0x02 (stationary target), `_BOTH` 0x03 (moving and stationary targets).
 - `[ld2410.h:enum ld2410_baud_rate]`: `LD2410_BAUD_9600` 0x0001 through `LD2410_BAUD_460800` 0x0008; `LD2410_BAUD_256000` (0x0007) is the factory default.
 - `[ld2410.h:enum ld2410_distance_resolution]`: `LD2410_RESOLUTION_0_75M` 0x0000 (0.75 m per gate), `LD2410_RESOLUTION_0_20M` 0x0001 (0.20 m per gate).
@@ -60,6 +61,7 @@ Configuration session:
 
 - `[ld2410.h:ld2410_config_enable]` `int (dev)`: enter configuration mode; `-EALREADY` when the calling thread is already in it.
 - `[ld2410.h:ld2410_config_end]` `int (dev)`: leave configuration mode; `-EPERM` when the calling thread did not enable it. Returns 0 also when the sensor sent no usable ACK but a report arrived after the command, because reports only flow outside configuration mode.
+- `[ld2410.h:ld2410_configure_async]` `int (dev, config_fn, void *user_data, ld2410_done_cb_t done_cb, void *done_user_data)`: queues `ld2410_configure()` on the driver's work queue and returns 0 at once; `config_fn` and `done_cb(dev, result, done_user_data)` run on that queue's thread. `-EINVAL` for a NULL `config_fn`, `-EBUSY` while the previous sequence for this device is pending, `-ENOTSUP` without `CONFIG_LD2410_ASYNC`. `[ld2410.c:ld2410_configure_async]`, `[ld2410.c:ld2410_async_work_fn]`
 - `[ld2410.h:ld2410_configure]` `int (dev, int (*config_fn)(const struct device *, void *), void *user_data)`: enable, run `config_fn`, end. A failed enable returns its error without calling `config_fn`. The end step is skipped when `config_fn` already ended the session with `ld2410_restart()`. Otherwise returns the error of `config_fn` if it failed, else the result of the end step. `[ld2410.c:ld2410_configure]`
 
 Sensor commands (each sends one command and waits for its ACK):
@@ -71,7 +73,7 @@ Sensor commands (each sends one command and waits for its ACK):
 - `[ld2410.h:ld2410_read_firmware_version]` `int (dev, struct ld2410_firmware_version *ver)`
 - `[ld2410.h:ld2410_set_baud_rate]` `int (dev, enum ld2410_baud_rate baud)`
 - `[ld2410.h:ld2410_factory_reset]` `int (dev)`
-- `[ld2410.h:ld2410_restart]` `int (dev)`: inside a configuration session returns 0 also when the ACK did not arrive but the sensor sent again on its own within 2.5 s of the command.
+- `[ld2410.h:ld2410_restart]` `int (dev)`: inside a configuration session returns 0 also when the ACK did not arrive but the sensor sent again on its own within `CONFIG_LD2410_RESTART_WAIT_MS` (default 2500 ms) of the command.
 - `[ld2410.h:ld2410_bluetooth_set]` `int (dev, bool enable)`
 - `[ld2410.h:ld2410_get_mac_address]` `int (dev, struct ld2410_mac_addr *mac)`
 - `[ld2410.h:ld2410_bluetooth_authenticate]` `int (dev, const char *password)`
@@ -88,6 +90,8 @@ Host side:
 
 OUT pin:
 
+- `[ld2410.h:ld2410_apply_dt_settings]` `int (dev)`: reads the sensor and writes the settings of the devicetree node that differ; a changed resolution restarts the sensor. Blocking. Returns the number of write commands (0 when nothing differed) or a negative errno. Called by the driver itself with `CONFIG_LD2410_DT_SETTINGS_AT_BOOT`.
+- `sensor_trigger_set()` with `SENSOR_TRIG_NEAR_FAR` on `SENSOR_CHAN_PROX` (needs `out-gpios` and `CONFIG_LD2410_TRIGGER_GLOBAL_THREAD` or `_OWN_THREAD`): the handler runs in thread context on both edges of the OUT pin; `NULL` turns it off; `-ENOTSUP` without `out-gpios` or for another trigger. It shares the pin interrupt with `ld2410_out_pin_set_interrupt()`. `[ld2410_trigger.c:ld2410_trigger_set]`
 - `[ld2410.h:ld2410_out_pin_read]` `int (dev)`: 1 presence detected (pin active), 0 no presence (pin inactive), `-ENOTSUP` without `out-gpios`.
 - `[ld2410.h:ld2410_out_pin_set_interrupt]` `int (dev, struct gpio_callback *cb, gpio_callback_handler_t handler)`: both-edge interrupt on the OUT pin (rising edge: presence detected, falling edge: presence cleared); `-ENOTSUP` without `out-gpios`.
 
@@ -132,7 +136,7 @@ Inline helpers (defined in the header, no device access):
 
 The header itself has none: it contains declarations and two pure inline functions. The functions it declares have these effects, implemented in `drivers/sensor/ld2410/ld2410.c`:
 
-- **UART transmit and blocking wait.** Every sensor command writes a command frame with `uart_poll_out()` and blocks the caller for up to `CONFIG_LD2410_CMD_TIMEOUT_MS` (default 300) per attempt, with `CONFIG_LD2410_CMD_RETRIES` (default 2) extra attempts. Pending ACKs are purged before each attempt. `[ld2410.c:ld2410_send_once]`, `[ld2410.c:ld2410_send_cmd]`
+- **UART transmit and blocking wait.** Every sensor command hands a command frame to the UART interrupt, sleeps until it is sent, and then blocks the caller for up to `CONFIG_LD2410_CMD_TIMEOUT_MS` (default 200) per attempt, with `CONFIG_LD2410_CMD_RETRIES` (default 2) extra attempts. Pending ACKs are purged before each attempt. `[ld2410.c:ld2410_send_once]`, `[ld2410.c:ld2410_send_cmd]`
 - **Mutex.** Every command takes the per-device mutex with no timeout. `ld2410_config_enable()` keeps it locked until `ld2410_config_end()` or a successful `ld2410_restart()`. `ld2410_set_host_baud_rate()` takes the same mutex. `[ld2410.c:ld2410_send_cmd]`, `[ld2410.c:ld2410_set_host_baud_rate]`
 - **Sensor state.** Configuration commands change settings stored in the sensor (gates, sensitivities, baud rate, resolution, Bluetooth enable and password, auxiliary control); `ld2410_factory_reset()` restores defaults; `ld2410_restart()` reboots the module, which then needs about a second before it reports again. `ld2410_config_enable()` stops the report stream until the session ends.
 - **Host UART reconfiguration.** `ld2410_set_host_baud_rate()` calls `uart_config_get()` and `uart_configure()` on the bus the sensor is attached to. `[ld2410.c:ld2410_set_host_baud_rate]`
