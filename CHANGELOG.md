@@ -5,6 +5,25 @@
 Tested on Zephyr 4.4.2 with a Seeed XIAO nRF52840 and the Seeed 24GHz mmWave
 for XIAO board (LD2410B, firmware V2.44.25070917).
 
+### Added
+
+- `ld2410_configure_async()` (`CONFIG_LD2410_ASYNC`): runs a configuration
+  sequence on a work queue of the driver and reports the result through a
+  callback, for callers that must not block.
+- `CONFIG_LD2410_END_REPORT_WAIT_MS`, `CONFIG_LD2410_RESTART_WAIT_MS` and
+  `CONFIG_LD2410_RESTART_RX_BYTES` replace constants in the driver.
+
+### Changed
+
+- Commands are sent from the UART interrupt instead of `uart_poll_out()`;
+  the calling thread sleeps while the command goes out.
+- The ACK timeout starts when the command has been sent, so it no longer
+  includes the time the command takes on the line.
+- `CONFIG_LD2410_CMD_TIMEOUT_MS` defaults to 200 ms instead of 300 ms. The
+  longest answer measured, at eight baud rates, took 52 ms.
+- `ld2410_config_end()` and `ld2410_restart()` wait for a signal from the
+  RX thread instead of polling every 10 ms.
+
 ### Fixed
 
 - **Unclean end of configuration mode.** At 9600 baud the sensor sometimes

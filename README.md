@@ -199,13 +199,57 @@ In your own code the sequence is `ld2410_set_baud_rate()`, `ld2410_restart()`
 | Option                             | Default | Description                              |
 |------------------------------------|---------|------------------------------------------|
 | `CONFIG_LD2410_RX_BUF_SIZE`        | 256     | UART receive ring buffer (bytes)         |
-| `CONFIG_LD2410_CMD_TIMEOUT_MS`     | 300     | ACK timeout for one transmission (ms)    |
+| `CONFIG_LD2410_CMD_TIMEOUT_MS`     | 200     | ACK timeout, from the end of the command |
 | `CONFIG_LD2410_CMD_RETRIES`        | 2       | Retries of an unanswered command         |
+| `CONFIG_LD2410_END_REPORT_WAIT_MS` | 250     | Wait for a report after an unanswered end of configuration |
+| `CONFIG_LD2410_RESTART_WAIT_MS`    | 2500    | Wait for the sensor to send again after an unanswered restart |
+| `CONFIG_LD2410_RESTART_RX_BYTES`   | 16      | Bytes that show a restarted sensor at another baud rate |
+| `CONFIG_LD2410_ASYNC`              | n       | Adds `ld2410_configure_async()` and its work queue thread |
+| `CONFIG_LD2410_ASYNC_STACK_SIZE`   | 2048    | Stack of that thread                     |
+| `CONFIG_LD2410_ASYNC_THREAD_PRIORITY` | 7    | Priority of that thread                  |
 | `CONFIG_LD2410_REPORT_TIMEOUT_MS`  | 2000    | Age after which a report is stale        |
 | `CONFIG_LD2410_THREAD_STACK_SIZE`  | 1024    | RX thread stack                          |
 | `CONFIG_LD2410_THREAD_PRIORITY`    | 5       | RX thread priority                       |
 | `CONFIG_LD2410_INIT_PRIORITY`      | 90      | Driver initialization priority           |
 | `CONFIG_LD2410_LOG_LEVEL_*`        | INF     | Log level                                |
+
+### How long a command takes
+
+A command blocks the calling thread until the complete ACK has arrived. The
+thread sleeps meanwhile: the command is sent from the UART interrupt and the
+ACK is received by the driver's thread. Time from the end of the command to
+the complete ACK, measured on the test hardware over 60 sessions of twelve
+commands at each rate:
+
+| Sensor rate | Typical (ms) | Longest (ms) |
+|-------------|--------------|--------------|
+| 9600        | 18 to 45     | 52           |
+| 19200       | 10 to 24     | 33           |
+| 38400       | 7 to 14      | 29           |
+| 57600       | 5 to 13      | 28           |
+| 115200      | 4 to 11      | 24           |
+| 230400      | 4 to 10      | 27           |
+| 256000      | 3 to 10      | 26           |
+| 460800      | 3 to 12      | 26           |
+
+The longest answer is always "read parameters", 38 bytes. The default
+`CONFIG_LD2410_CMD_TIMEOUT_MS` of 200 ms is nearly four times the longest
+time measured. "Factory reset" and the Bluetooth password commands were not
+measured. A sensor that does not answer costs
+`(CONFIG_LD2410_CMD_RETRIES + 1) * CONFIG_LD2410_CMD_TIMEOUT_MS`, 0.6 s by
+default, plus the time the command takes on the line.
+
+A thread that must not wait can hand the whole sequence to the driver with
+`ld2410_configure_async()` (needs `CONFIG_LD2410_ASYNC=y`):
+
+```c
+static void done(const struct device *dev, int result, void *user_data)
+{
+	/* runs on the driver's work queue thread */
+}
+
+ld2410_configure_async(sensor, setup, NULL, done, NULL); /* returns at once */
+```
 
 ## API reference
 
@@ -233,6 +277,7 @@ mode. The thread that enabled it owns the sensor until it ends the session.
 | `ld2410_config_enable()`              | 0x00FF | Enter configuration mode                 |
 | `ld2410_config_end()`                 | 0x00FE | Leave configuration mode                 |
 | `ld2410_configure()`                  | -      | Enable, run a function, end              |
+| `ld2410_configure_async()`            | -      | The same on the driver's work queue, result in a callback |
 | `ld2410_set_max_gate_and_duration()`  | 0x0060 | Max detection gates, unoccupied delay    |
 | `ld2410_read_config()`                | 0x0061 | Read gates, sensitivities, delay         |
 | `ld2410_engineering_mode_enable()`    | 0x0062 | Per-gate energy in reports               |
