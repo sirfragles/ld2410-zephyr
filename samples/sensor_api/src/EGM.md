@@ -16,6 +16,13 @@ file, `main.c`, and exports no symbols other than the Zephyr entry point.
 - Sensor channels read [main.c:main]: `SENSOR_CHAN_PROX`,
   `SENSOR_CHAN_DISTANCE`, and the driver-specific `LD2410_CHAN_TARGET_STATE`
   and `LD2410_CHAN_STATIC_ENERGY`, each cast to `enum sensor_channel`.
+- Attribute read once at start [main.c:main]: `LD2410_ATTR_NO_ONE_DURATION`
+  through `sensor_attr_get` on `SENSOR_CHAN_ALL`; printed on success.
+- Trigger [main.c:main], [main.c:on_presence]: `sensor_trigger_set` with
+  `SENSOR_TRIG_NEAR_FAR` on `SENSOR_CHAN_PROX`. The handler prints the state
+  of the OUT pin read with `ld2410_out_pin_read`. A failure (`-ENOTSUP`
+  without `out-gpios`) is printed and the sample goes on. `prj.conf` sets
+  `CONFIG_LD2410_TRIGGER_GLOBAL_THREAD=y`.
 - Driver API consumed [main.c:main]: `ld2410_target_state_str` and the two
   `LD2410_CHAN_*` channel identifiers. The contract for these is the public
   header `include/ld2410/ld2410.h` at the repository root.

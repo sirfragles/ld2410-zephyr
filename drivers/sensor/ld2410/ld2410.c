@@ -19,84 +19,10 @@
 
 #include <ld2410/ld2410.h>
 #include "ld2410_protocol.h"
+#include "ld2410_priv.h"
 
 LOG_MODULE_REGISTER(ld2410, CONFIG_LD2410_LOG_LEVEL);
 
-/** DT-derived configuration (const, per-instance) */
-struct ld2410_config {
-	const struct device *uart_dev;
-	struct gpio_dt_spec out_gpio;
-	bool has_out_gpio;
-};
-
-/** Runtime data (mutable, per-instance) */
-struct ld2410_data {
-	K_KERNEL_STACK_MEMBER(rx_stack, CONFIG_LD2410_THREAD_STACK_SIZE);
-
-	/* RX ring buffer fed by ISR */
-	struct ring_buf rx_ring;
-	uint8_t rx_ring_buf[CONFIG_LD2410_RX_BUF_SIZE];
-	atomic_t rx_dropped;
-
-	/* Parser, used by the RX thread only */
-	struct ld2410_parser parser;
-
-	/* RX processing thread */
-	struct k_thread rx_thread;
-	struct k_sem rx_sem; /* posted by ISR when data arrives */
-
-	/* Command/response synchronisation. The mutex is held for each
-	 * command, and from config_enable() to config_end() by cfg_owner.
-	 */
-	struct k_mutex lock;
-	k_tid_t cfg_owner;
-	struct k_msgq ack_q;
-	atomic_t end_pending; /* config_end() is waiting for its ACK */
-	char ack_q_buf[2 * sizeof(struct ld2410_raw_frame)];
-
-	/* Command frame being sent by the ISR */
-	uint8_t tx_buf[LD2410_MAX_CMD_FRAME_SIZE];
-	size_t tx_len;
-	size_t tx_pos;
-	struct k_sem tx_done;
-
-	/* Proof that the sensor sends on its own, see ld2410_watch_arm() */
-	atomic_t watch;
-	atomic_t watch_bytes;
-	struct k_sem evidence;
-
-	/* Latest report and user callback, shared with the RX thread */
-	struct k_spinlock frame_lock;
-	struct ld2410_frame latest;
-	int64_t latest_ms;
-	bool have_latest;
-	ld2410_data_cb_t data_cb;
-	void *data_cb_user;
-
-	/* Report taken by sensor_sample_fetch(), guarded by frame_lock */
-	struct ld2410_frame fetched;
-	bool have_fetched;
-
-#ifdef CONFIG_LD2410_ASYNC
-	const struct device *dev;
-	struct k_work async_work;
-	atomic_t async_busy;
-	int (*async_fn)(const struct device *dev, void *user_data);
-	void *async_user;
-	ld2410_done_cb_t async_done;
-	void *async_done_user;
-#endif
-};
-
-/* What the RX thread reports through the 'evidence' semaphore */
-enum ld2410_watch {
-	LD2410_WATCH_NONE,
-	LD2410_WATCH_REPORT, /* a decoded report */
-	LD2410_WATCH_ANY,    /* a report, or a run of bytes of any kind */
-};
-
-/* Only expires when the UART never asks for data to send */
-#define LD2410_TX_GUARD_MS 1000
 
 /* UART ISR callback */
 
@@ -896,6 +822,315 @@ int ld2410_out_pin_set_interrupt(const struct device *dev,
 	return 0;
 }
 
+/* Settings from the devicetree */
+
+struct ld2410_dt_apply {
+	const struct ld2410_dt_settings *dt;
+	bool resolution_only;
+	bool restarted;
+	int writes;
+};
+
+static int ld2410_dt_apply_fn(const struct device *dev, void *user_data)
+{
+	struct ld2410_dt_apply *ctx = user_data;
+	const struct ld2410_dt_settings *dt = ctx->dt;
+	struct ld2410_config_params cur, want;
+	int ret;
+
+	if (ctx->resolution_only) {
+		enum ld2410_distance_resolution res;
+		enum ld2410_distance_resolution want_res = (dt->resolution_cm == 20) ?
+			LD2410_RESOLUTION_0_20M : LD2410_RESOLUTION_0_75M;
+
+		ret = ld2410_get_distance_resolution(dev, &res);
+		if (ret || res == want_res) {
+			return ret;
+		}
+		ret = ld2410_set_distance_resolution(dev, want_res);
+		if (ret) {
+			return ret;
+		}
+		ctx->writes++;
+		/* The new resolution only takes effect after a restart */
+		ret = ld2410_restart(dev);
+		ctx->restarted = (ret == 0);
+		return ret;
+	}
+
+	ret = ld2410_read_config(dev, &cur);
+	if (ret) {
+		return ret;
+	}
+
+	want = cur;
+	if (dt->has_max_moving_gate) {
+		want.max_moving_gate = dt->max_moving_gate;
+	}
+	if (dt->has_max_static_gate) {
+		want.max_static_gate = dt->max_static_gate;
+	}
+	if (dt->has_no_one_duration) {
+		want.no_one_duration_s = dt->no_one_duration_s;
+	}
+	if (dt->has_moving_sensitivity) {
+		memcpy(want.moving_sensitivity, dt->moving_sensitivity,
+		       sizeof(want.moving_sensitivity));
+	}
+	if (dt->has_static_sensitivity) {
+		memcpy(want.static_sensitivity, dt->static_sensitivity,
+		       sizeof(want.static_sensitivity));
+	}
+
+	/* Write only what differs: the sensor keeps these in flash */
+	if (want.max_moving_gate != cur.max_moving_gate ||
+	    want.max_static_gate != cur.max_static_gate ||
+	    want.no_one_duration_s != cur.no_one_duration_s) {
+		ret = ld2410_set_max_gate_and_duration(dev, want.max_moving_gate,
+						       want.max_static_gate,
+						       want.no_one_duration_s);
+		if (ret) {
+			return ret;
+		}
+		ctx->writes++;
+	}
+	for (int gate = 0; gate < LD2410_MAX_GATES; gate++) {
+		if (want.moving_sensitivity[gate] == cur.moving_sensitivity[gate] &&
+		    want.static_sensitivity[gate] == cur.static_sensitivity[gate]) {
+			continue;
+		}
+		ret = ld2410_set_gate_sensitivity(dev, gate, want.moving_sensitivity[gate],
+						  want.static_sensitivity[gate]);
+		if (ret) {
+			return ret;
+		}
+		ctx->writes++;
+	}
+
+	/* Not kept by the sensor over a restart, so set it every time */
+	if (dt->engineering_mode) {
+		ret = ld2410_engineering_mode_enable(dev);
+	}
+
+	return ret;
+}
+
+int ld2410_apply_dt_settings(const struct device *dev)
+{
+	const struct ld2410_config *config = dev->config;
+	struct ld2410_dt_apply ctx = { .dt = &config->dt };
+	int ret;
+
+	if (config->dt.has_resolution) {
+		ctx.resolution_only = true;
+		ret = ld2410_configure(dev, ld2410_dt_apply_fn, &ctx);
+		if (ret) {
+			return ret;
+		}
+		if (ctx.restarted) {
+			/* The sensor does not answer while it starts up */
+			k_msleep(CONFIG_LD2410_DT_SETTINGS_DELAY_MS);
+		}
+		ctx.resolution_only = false;
+	}
+
+	ret = ld2410_configure(dev, ld2410_dt_apply_fn, &ctx);
+	if (ret) {
+		return ret;
+	}
+
+	LOG_DBG("Devicetree settings applied, %d written", ctx.writes);
+
+	return ctx.writes;
+}
+
+#ifdef CONFIG_LD2410_DT_SETTINGS_AT_BOOT
+#define LD2410_DT_ATTEMPTS 3
+
+static void ld2410_dt_work_fn(struct k_work *work)
+{
+	struct k_work_delayable *dwork = k_work_delayable_from_work(work);
+	struct ld2410_data *data = CONTAINER_OF(dwork, struct ld2410_data, dt_work);
+	int ret = ld2410_apply_dt_settings(data->dev);
+
+	if (ret >= 0) {
+		LOG_INF("Devicetree settings applied, %d written", ret);
+		return;
+	}
+	if (++data->dt_attempts < LD2410_DT_ATTEMPTS) {
+		k_work_schedule_for_queue(&ld2410_async_q, dwork,
+					  K_MSEC(CONFIG_LD2410_DT_SETTINGS_DELAY_MS));
+		return;
+	}
+	LOG_ERR("Devicetree settings not applied: %d", ret);
+}
+#endif /* CONFIG_LD2410_DT_SETTINGS_AT_BOOT */
+
+/* Sensor attributes */
+
+struct ld2410_attr_op {
+	int attr;
+	bool set;
+	struct sensor_value *val;
+};
+
+static int ld2410_attr_fn(const struct device *dev, void *user_data)
+{
+	struct ld2410_attr_op *op = user_data;
+	struct ld2410_config_params p;
+	enum ld2410_distance_resolution res;
+	int v = op->val->val1;
+	int gate;
+	int ret;
+
+	if (op->attr == LD2410_ATTR_ENGINEERING_MODE) {
+		return v ? ld2410_engineering_mode_enable(dev) :
+			   ld2410_engineering_mode_disable(dev);
+	}
+
+	if (op->attr == LD2410_ATTR_DISTANCE_RESOLUTION) {
+		if (op->set) {
+			return ld2410_set_distance_resolution(dev, (v == 20) ?
+				LD2410_RESOLUTION_0_20M : LD2410_RESOLUTION_0_75M);
+		}
+		ret = ld2410_get_distance_resolution(dev, &res);
+		op->val->val1 = (res == LD2410_RESOLUTION_0_20M) ? 20 : 75;
+		return ret;
+	}
+
+	/* The rest lives in one parameter block: a write keeps the other fields */
+	ret = ld2410_read_config(dev, &p);
+	if (ret) {
+		return ret;
+	}
+
+	switch (op->attr) {
+	case LD2410_ATTR_MAX_MOVING_GATE:
+		if (!op->set) {
+			op->val->val1 = p.max_moving_gate;
+			return 0;
+		}
+		return ld2410_set_max_gate_and_duration(dev, v, p.max_static_gate,
+							p.no_one_duration_s);
+	case LD2410_ATTR_MAX_STATIC_GATE:
+		if (!op->set) {
+			op->val->val1 = p.max_static_gate;
+			return 0;
+		}
+		return ld2410_set_max_gate_and_duration(dev, p.max_moving_gate, v,
+							p.no_one_duration_s);
+	case LD2410_ATTR_NO_ONE_DURATION:
+		if (!op->set) {
+			op->val->val1 = p.no_one_duration_s;
+			return 0;
+		}
+		return ld2410_set_max_gate_and_duration(dev, p.max_moving_gate,
+							p.max_static_gate, v);
+	default:
+		break;
+	}
+
+	if (op->attr >= LD2410_ATTR_STATIC_SENSITIVITY_GATE0) {
+		gate = op->attr - LD2410_ATTR_STATIC_SENSITIVITY_GATE0;
+		if (!op->set) {
+			op->val->val1 = p.static_sensitivity[gate];
+			return 0;
+		}
+		return ld2410_set_gate_sensitivity(dev, gate, p.moving_sensitivity[gate], v);
+	}
+
+	gate = op->attr - LD2410_ATTR_MOVING_SENSITIVITY_GATE0;
+	if (!op->set) {
+		op->val->val1 = p.moving_sensitivity[gate];
+		return 0;
+	}
+	return ld2410_set_gate_sensitivity(dev, gate, v, p.static_sensitivity[gate]);
+}
+
+/* -ENOTSUP for an attribute of another driver, -EINVAL for a bad value */
+static int ld2410_attr_check(int attr, bool set, const struct sensor_value *val)
+{
+	int v = val->val1;
+
+	if (attr < LD2410_ATTR_MAX_MOVING_GATE ||
+	    attr >= LD2410_ATTR_STATIC_SENSITIVITY_GATE0 + LD2410_MAX_GATES) {
+		return -ENOTSUP;
+	}
+	if (!set) {
+		return 0;
+	}
+
+	switch (attr) {
+	case LD2410_ATTR_MAX_MOVING_GATE:
+	case LD2410_ATTR_MAX_STATIC_GATE:
+		return (v >= 2 && v < LD2410_MAX_GATES) ? 0 : -EINVAL;
+	case LD2410_ATTR_NO_ONE_DURATION:
+		return (v >= 0 && v <= UINT16_MAX) ? 0 : -EINVAL;
+	case LD2410_ATTR_DISTANCE_RESOLUTION:
+		return (v == 20 || v == 75) ? 0 : -EINVAL;
+	case LD2410_ATTR_ENGINEERING_MODE:
+		return (v == 0 || v == 1) ? 0 : -EINVAL;
+	default:
+		return (v >= 0 && v <= 100) ? 0 : -EINVAL;
+	}
+}
+
+static int ld2410_attr_run(const struct device *dev, enum sensor_channel chan,
+			   struct ld2410_attr_op *op)
+{
+	struct ld2410_data *data = dev->data;
+	int ret;
+
+	if (chan != SENSOR_CHAN_ALL) {
+		return -ENOTSUP;
+	}
+
+	ret = ld2410_attr_check(op->attr, op->set, op->val);
+	if (ret) {
+		return ret;
+	}
+
+	/* Inside a session of this thread the commands go out as they are */
+	if (data->cfg_owner == k_current_get()) {
+		return ld2410_attr_fn(dev, op);
+	}
+
+	return ld2410_configure(dev, ld2410_attr_fn, op);
+}
+
+static int ld2410_attr_set(const struct device *dev, enum sensor_channel chan,
+			   enum sensor_attribute attr, const struct sensor_value *val)
+{
+	struct sensor_value v = *val;
+	struct ld2410_attr_op op = { .attr = (int)attr, .set = true, .val = &v };
+
+	return ld2410_attr_run(dev, chan, &op);
+}
+
+static int ld2410_attr_get(const struct device *dev, enum sensor_channel chan,
+			   enum sensor_attribute attr, struct sensor_value *val)
+{
+	struct ld2410_attr_op op = { .attr = (int)attr, .set = false, .val = val };
+	struct ld2410_frame frame;
+	int ret;
+
+	val->val2 = 0;
+
+	/* The sensor has no command to read this: the reports show it */
+	if ((int)attr == LD2410_ATTR_ENGINEERING_MODE) {
+		if (chan != SENSOR_CHAN_ALL) {
+			return -ENOTSUP;
+		}
+		ret = ld2410_get_latest_frame(dev, &frame);
+		if (ret == 0) {
+			val->val1 = (frame.type == LD2410_DATA_ENGINEERING) ? 1 : 0;
+		}
+		return ret;
+	}
+
+	return ld2410_attr_run(dev, chan, &op);
+}
+
 /* Zephyr sensor API */
 
 static int ld2410_sample_fetch(const struct device *dev, enum sensor_channel chan)
@@ -977,6 +1212,11 @@ static int ld2410_channel_get(const struct device *dev, enum sensor_channel chan
 static DEVICE_API(sensor, ld2410_sensor_api) = {
 	.sample_fetch = ld2410_sample_fetch,
 	.channel_get = ld2410_channel_get,
+	.attr_set = ld2410_attr_set,
+	.attr_get = ld2410_attr_get,
+#ifdef CONFIG_LD2410_TRIGGER
+	.trigger_set = ld2410_trigger_set,
+#endif
 };
 
 /* Device init */
@@ -1030,8 +1270,19 @@ static int ld2410_init(const struct device *dev)
 
 	uart_irq_rx_enable(config->uart_dev);
 
-#ifdef CONFIG_LD2410_ASYNC
 	data->dev = dev;
+
+#ifdef CONFIG_LD2410_TRIGGER
+	if (config->has_out_gpio) {
+		ret = ld2410_trigger_init(dev);
+		if (ret) {
+			LOG_ERR("Failed to set up the OUT pin trigger: %d", ret);
+			return ret;
+		}
+	}
+#endif
+
+#ifdef CONFIG_LD2410_ASYNC
 	k_work_init(&data->async_work, ld2410_async_work_fn);
 	if (!ld2410_async_started) {
 		ld2410_async_started = true;
@@ -1043,14 +1294,55 @@ static int ld2410_init(const struct device *dev)
 	}
 #endif
 
+#ifdef CONFIG_LD2410_DT_SETTINGS_AT_BOOT
+	if (LD2410_DT_HAS_SETTINGS(&config->dt)) {
+		/* Not here: the system must not wait for the sensor to start */
+		k_work_init_delayable(&data->dt_work, ld2410_dt_work_fn);
+		k_work_schedule_for_queue(&ld2410_async_q, &data->dt_work,
+					  K_MSEC(CONFIG_LD2410_DT_SETTINGS_DELAY_MS));
+	}
+#endif
+
 	return 0;
 }
 
+/* The sensor takes exactly one value per gate */
+#define LD2410_DT_CHECK(inst)                                                     \
+	BUILD_ASSERT(DT_INST_PROP_LEN_OR(inst, moving_sensitivity, LD2410_MAX_GATES) == \
+		     LD2410_MAX_GATES, "moving-sensitivity needs 9 values");       \
+	BUILD_ASSERT(DT_INST_PROP_LEN_OR(inst, static_sensitivity, LD2410_MAX_GATES) == \
+		     LD2410_MAX_GATES, "static-sensitivity needs 9 values");
+
 #define LD2410_INIT(inst)                                                         \
+	LD2410_DT_CHECK(inst)                                                     \
 	static const struct ld2410_config ld2410_config_##inst = {                \
 		.uart_dev = DEVICE_DT_GET(DT_INST_BUS(inst)),                     \
 		.out_gpio = GPIO_DT_SPEC_INST_GET_OR(inst, out_gpios, {0}),       \
 		.has_out_gpio = DT_INST_NODE_HAS_PROP(inst, out_gpios),           \
+		.dt = {                                                           \
+			.has_max_moving_gate =                                    \
+				DT_INST_NODE_HAS_PROP(inst, max_moving_gate),     \
+			.has_max_static_gate =                                    \
+				DT_INST_NODE_HAS_PROP(inst, max_static_gate),     \
+			.has_no_one_duration =                                    \
+				DT_INST_NODE_HAS_PROP(inst, no_one_duration),     \
+			.has_moving_sensitivity =                                 \
+				DT_INST_NODE_HAS_PROP(inst, moving_sensitivity),  \
+			.has_static_sensitivity =                                 \
+				DT_INST_NODE_HAS_PROP(inst, static_sensitivity),  \
+			.has_resolution =                                         \
+				DT_INST_NODE_HAS_PROP(inst, distance_resolution_cm), \
+			.engineering_mode = DT_INST_PROP(inst, engineering_mode), \
+			.max_moving_gate = DT_INST_PROP_OR(inst, max_moving_gate, 0), \
+			.max_static_gate = DT_INST_PROP_OR(inst, max_static_gate, 0), \
+			.no_one_duration_s = DT_INST_PROP_OR(inst, no_one_duration, 0), \
+			.moving_sensitivity =                                     \
+				DT_INST_PROP_OR(inst, moving_sensitivity, {0}),   \
+			.static_sensitivity =                                     \
+				DT_INST_PROP_OR(inst, static_sensitivity, {0}),   \
+			.resolution_cm =                                          \
+				DT_INST_PROP_OR(inst, distance_resolution_cm, 75), \
+		},                                                                \
 	};                                                                        \
 										  \
 	static struct ld2410_data ld2410_data_##inst;                             \

@@ -21,7 +21,9 @@ The repository root holds no source files. It holds the module glue:
 - `Kconfig`: sources `drivers/sensor/ld2410/Kconfig`.
 - `west.yml`: pins Zephyr v4.4.2.
 - `dts/bindings/sensor/hilink,ld2410.yaml`: devicetree binding (UART device,
-  optional `out-gpios`); `dts/bindings/vendor-prefixes.txt`: prefix `hilink`.
+  optional `out-gpios` and optional settings: `max-moving-gate`,
+  `max-static-gate`, `no-one-duration`, `moving-sensitivity`,
+  `static-sensitivity`, `distance-resolution-cm`, `engineering-mode`); `dts/bindings/vendor-prefixes.txt`: prefix `hilink`.
 - `tests/protocol`, `tests/driver`: ztest suites for `native_sim`; the sensor
   sits on an emulated UART (`zephyr,uart-emul`). Test directories have no
   contract files.

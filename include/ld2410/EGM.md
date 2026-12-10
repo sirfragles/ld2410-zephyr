@@ -31,6 +31,7 @@ All entries are in `ld2410.h` unless another file is named.
 ### Enumerations
 
 - `[ld2410.h:enum ld2410_sensor_channel]`: `LD2410_CHAN_TARGET_STATE` (= `SENSOR_CHAN_PRIV_START`; an `enum ld2410_target_state` value in `val1`), `LD2410_CHAN_MOVING_DISTANCE` and `LD2410_CHAN_STATIC_DISTANCE` (metres), `LD2410_CHAN_MOVING_ENERGY` and `LD2410_CHAN_STATIC_ENERGY` (0-100 in `val1`). The driver also serves the standard `SENSOR_CHAN_PROX` (1 when any target is present, else 0) and `SENSOR_CHAN_DISTANCE` (detection distance in metres).
+- `[ld2410.h:enum ld2410_sensor_attribute]`: for `sensor_attr_set()` / `sensor_attr_get()` with `SENSOR_CHAN_ALL`, value in `val1`. `LD2410_ATTR_MAX_MOVING_GATE` (= `SENSOR_ATTR_PRIV_START`) and `LD2410_ATTR_MAX_STATIC_GATE` 2-8, `LD2410_ATTR_NO_ONE_DURATION` 0-65535 s, `LD2410_ATTR_DISTANCE_RESOLUTION` 20 or 75 (takes effect after `ld2410_restart()`), `LD2410_ATTR_ENGINEERING_MODE` 0 or 1 (read from the latest report), and the macros `LD2410_ATTR_MOVING_SENSITIVITY(gate)` / `LD2410_ATTR_STATIC_SENSITIVITY(gate)` for gate 0-8, value 0-100. Errors: `-ENOTSUP` for another channel or attribute, `-EINVAL` for a value out of range, otherwise those of `ld2410_configure()`. Each call blocks for one configuration session, or uses the open session of the calling thread.
 - `[ld2410.h:enum ld2410_target_state]`: `LD2410_TARGET_NONE` 0x00 (no target), `_MOVING` 0x01 (moving target), `_STATIONARY` 0x02 (stationary target), `_BOTH` 0x03 (moving and stationary targets).
 - `[ld2410.h:enum ld2410_baud_rate]`: `LD2410_BAUD_9600` 0x0001 through `LD2410_BAUD_460800` 0x0008; `LD2410_BAUD_256000` (0x0007) is the factory default.
 - `[ld2410.h:enum ld2410_distance_resolution]`: `LD2410_RESOLUTION_0_75M` 0x0000 (0.75 m per gate), `LD2410_RESOLUTION_0_20M` 0x0001 (0.20 m per gate).
@@ -89,6 +90,8 @@ Host side:
 
 OUT pin:
 
+- `[ld2410.h:ld2410_apply_dt_settings]` `int (dev)`: reads the sensor and writes the settings of the devicetree node that differ; a changed resolution restarts the sensor. Blocking. Returns the number of write commands (0 when nothing differed) or a negative errno. Called by the driver itself with `CONFIG_LD2410_DT_SETTINGS_AT_BOOT`.
+- `sensor_trigger_set()` with `SENSOR_TRIG_NEAR_FAR` on `SENSOR_CHAN_PROX` (needs `out-gpios` and `CONFIG_LD2410_TRIGGER_GLOBAL_THREAD` or `_OWN_THREAD`): the handler runs in thread context on both edges of the OUT pin; `NULL` turns it off; `-ENOTSUP` without `out-gpios` or for another trigger. It shares the pin interrupt with `ld2410_out_pin_set_interrupt()`. `[ld2410_trigger.c:ld2410_trigger_set]`
 - `[ld2410.h:ld2410_out_pin_read]` `int (dev)`: 1 presence detected (pin active), 0 no presence (pin inactive), `-ENOTSUP` without `out-gpios`.
 - `[ld2410.h:ld2410_out_pin_set_interrupt]` `int (dev, struct gpio_callback *cb, gpio_callback_handler_t handler)`: both-edge interrupt on the OUT pin (rising edge: presence detected, falling edge: presence cleared); `-ENOTSUP` without `out-gpios`.
 

@@ -17,6 +17,9 @@ are not supported; see [CHANGELOG.md](CHANGELOG.md).
 ## Features
 
 - Zephyr sensor API (`sensor_sample_fetch()` / `sensor_channel_get()`)
+- Settings as sensor attributes (`sensor_attr_set()` / `sensor_attr_get()`)
+- OUT pin as a sensor trigger (`sensor_trigger_set()`)
+- Settings in the devicetree, written to the sensor only when they differ
 - Callback API with every report, including engineering mode (per-gate energy)
 - All serial configuration commands of the LD2410 / LD2410B / LD2410C
 - Devicetree binding with optional OUT pin GPIO, multi-instance
@@ -120,6 +123,81 @@ ld2410_register_callback(sensor, on_data, NULL);
 ld2410_configure(sensor, setup, NULL);
 ```
 
+### 3c. Settings as attributes
+
+```c
+struct sensor_value v = { .val1 = 30 };
+
+/* stationary targets in gate 4: one configuration session, blocks */
+sensor_attr_set(sensor, SENSOR_CHAN_ALL, LD2410_ATTR_STATIC_SENSITIVITY(4), &v);
+sensor_attr_get(sensor, SENSOR_CHAN_ALL,
+                (enum sensor_attribute)LD2410_ATTR_NO_ONE_DURATION, &v);
+```
+
+| Attribute | `val1` |
+|-----------|--------|
+| `LD2410_ATTR_MAX_MOVING_GATE`, `LD2410_ATTR_MAX_STATIC_GATE` | 2 to 8 |
+| `LD2410_ATTR_NO_ONE_DURATION` | seconds, 0 to 65535 |
+| `LD2410_ATTR_MOVING_SENSITIVITY(gate)`, `LD2410_ATTR_STATIC_SENSITIVITY(gate)` | 0 to 100, one attribute for each gate 0 to 8 |
+| `LD2410_ATTR_DISTANCE_RESOLUTION` | 20 or 75 (cm per gate); takes effect after `ld2410_restart()` |
+| `LD2410_ATTR_ENGINEERING_MODE` | 0 or 1; read from the type of the latest report |
+
+The channel must be `SENSOR_CHAN_ALL`. A write changes one value: the
+driver reads the configuration first, because the sensor takes the gates
+and the duration in one command, and both sensitivities of a gate in
+another. Each call is a configuration session of its own; inside
+`ld2410_config_enable()` / `ld2410_config_end()` of the same thread it uses
+that session, which is faster for several attributes.
+
+### 3d. OUT pin as a trigger
+
+With `out-gpios` in the devicetree and `CONFIG_LD2410_TRIGGER_GLOBAL_THREAD=y`
+or `CONFIG_LD2410_TRIGGER_OWN_THREAD=y`:
+
+```c
+static void on_presence(const struct device *dev, const struct sensor_trigger *trig)
+{
+    /* thread context: called when presence begins and when it ends */
+    printk("presence: %d\n", ld2410_out_pin_read(dev));
+}
+
+static const struct sensor_trigger trig = {
+    .type = SENSOR_TRIG_NEAR_FAR,
+    .chan = SENSOR_CHAN_PROX,
+};
+
+sensor_trigger_set(sensor, &trig, on_presence);
+```
+
+A `NULL` handler turns the trigger off. The trigger and
+`ld2410_out_pin_set_interrupt()` share the interrupt of the pin: use one of
+them, not both.
+
+### 3e. Settings in the devicetree
+
+```dts
+ld2410: ld2410 {
+    compatible = "hilink,ld2410";
+    max-moving-gate = <6>;
+    max-static-gate = <4>;
+    no-one-duration = <30>;
+    moving-sensitivity = <50 50 40 30 20 15 15 15 15>;
+    static-sensitivity = <0 0 40 40 30 30 20 20 20>;
+    distance-resolution-cm = <75>;
+    engineering-mode;
+};
+```
+
+All of these are optional, and a property that is absent leaves the sensor
+as it is. About a second after start-up the driver reads the configuration
+of the sensor and writes only what differs, so an unchanged devicetree
+costs no write to the flash of the sensor. This runs on the work queue of
+the driver: `main()` does not wait for it, and a sensor that does not
+answer is logged after three attempts while the device keeps working. A
+changed `distance-resolution-cm` restarts the sensor. Set
+`CONFIG_LD2410_DT_SETTINGS_AT_BOOT=n` to call `ld2410_apply_dt_settings()`
+yourself; it returns the number of writes.
+
 ## Samples
 
 | Sample                                      | What it shows                                    |
@@ -207,6 +285,11 @@ In your own code the sequence is `ld2410_set_baud_rate()`, `ld2410_restart()`
 | `CONFIG_LD2410_ASYNC`              | n       | Adds `ld2410_configure_async()` and its work queue thread |
 | `CONFIG_LD2410_ASYNC_STACK_SIZE`   | 2048    | Stack of that thread                     |
 | `CONFIG_LD2410_ASYNC_THREAD_PRIORITY` | 7    | Priority of that thread                  |
+| `CONFIG_LD2410_DT_SETTINGS_AT_BOOT` | y with settings in the devicetree | Apply them after start-up; selects `CONFIG_LD2410_ASYNC` |
+| `CONFIG_LD2410_DT_SETTINGS_DELAY_MS` | 1000  | Delay before they are applied, and before another attempt |
+| `CONFIG_LD2410_TRIGGER_NONE` / `_GLOBAL_THREAD` / `_OWN_THREAD` | none | Where the handler of `sensor_trigger_set()` runs |
+| `CONFIG_LD2410_TRIGGER_THREAD_STACK_SIZE` | 1024 | Stack of the trigger thread         |
+| `CONFIG_LD2410_TRIGGER_THREAD_PRIORITY` | 10 | Priority of the trigger thread           |
 | `CONFIG_LD2410_REPORT_TIMEOUT_MS`  | 2000    | Age after which a report is stale        |
 | `CONFIG_LD2410_THREAD_STACK_SIZE`  | 1024    | RX thread stack                          |
 | `CONFIG_LD2410_THREAD_PRIORITY`    | 5       | RX thread priority                       |
@@ -264,6 +347,9 @@ The full documentation is in [include/ld2410/ld2410.h](include/ld2410/ld2410.h).
 | `ld2410_get_latest_frame()`     | Copy of the most recent report               |
 | `ld2410_out_pin_read()`         | State of the OUT pin (needs `out-gpios`)     |
 | `ld2410_out_pin_set_interrupt()`| GPIO callback on both edges of the OUT pin   |
+| `sensor_trigger_set()`          | `SENSOR_TRIG_NEAR_FAR` on both edges of the OUT pin |
+| `sensor_attr_set()` / `sensor_attr_get()` | Settings, see "Settings as attributes" |
+| `ld2410_apply_dt_settings()`    | Write the devicetree settings that differ    |
 
 ### Configuration commands
 

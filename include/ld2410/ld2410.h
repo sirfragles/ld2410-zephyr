@@ -77,6 +77,40 @@ enum ld2410_sensor_channel {
 	LD2410_CHAN_STATIC_ENERGY,
 };
 
+/**
+ * Sensor attributes specific to this driver, for sensor_attr_set() and
+ * sensor_attr_get() with SENSOR_CHAN_ALL. The value is in val1.
+ *
+ * Each call is one configuration session and blocks like the ld2410_*()
+ * functions it uses. Inside a session of the calling thread it uses that
+ * session.
+ */
+enum ld2410_sensor_attribute {
+	/** Farthest gate for moving targets, 2-8 */
+	LD2410_ATTR_MAX_MOVING_GATE = SENSOR_ATTR_PRIV_START,
+	/** Farthest gate for stationary targets, 2-8 */
+	LD2410_ATTR_MAX_STATIC_GATE,
+	/** Seconds without a target before "nobody present", 0-65535 */
+	LD2410_ATTR_NO_ONE_DURATION,
+	/** Length of a gate in cm, 20 or 75. Takes effect after ld2410_restart(). */
+	LD2410_ATTR_DISTANCE_RESOLUTION,
+	/** Engineering mode, 0 or 1. Read from the type of the latest report. */
+	LD2410_ATTR_ENGINEERING_MODE,
+	/** Use LD2410_ATTR_MOVING_SENSITIVITY(gate) */
+	LD2410_ATTR_MOVING_SENSITIVITY_GATE0,
+	/** Use LD2410_ATTR_STATIC_SENSITIVITY(gate) */
+	LD2410_ATTR_STATIC_SENSITIVITY_GATE0 =
+		LD2410_ATTR_MOVING_SENSITIVITY_GATE0 + LD2410_MAX_GATES,
+};
+
+/** Sensitivity of one gate (0-8) for moving targets, 0-100 */
+#define LD2410_ATTR_MOVING_SENSITIVITY(gate) \
+	((enum sensor_attribute)(LD2410_ATTR_MOVING_SENSITIVITY_GATE0 + (gate)))
+
+/** Sensitivity of one gate (0-8) for stationary targets, 0-100 */
+#define LD2410_ATTR_STATIC_SENSITIVITY(gate) \
+	((enum sensor_attribute)(LD2410_ATTR_STATIC_SENSITIVITY_GATE0 + (gate)))
+
 /** Target state reported by the sensor */
 enum ld2410_target_state {
 	LD2410_TARGET_NONE       = 0x00, /**< No target detected */
@@ -565,6 +599,21 @@ typedef void (*ld2410_done_cb_t)(const struct device *dev, int result, void *use
 int ld2410_configure_async(const struct device *dev,
 			   int (*config_fn)(const struct device *dev, void *user_data),
 			   void *user_data, ld2410_done_cb_t done_cb, void *done_user_data);
+
+/**
+ * @brief Write the settings given in the devicetree to the sensor.
+ *
+ * Reads the configuration of the sensor and writes only the settings that
+ * differ. Properties that the devicetree node does not have are left alone.
+ * A changed distance resolution restarts the sensor. With
+ * CONFIG_LD2410_DT_SETTINGS_AT_BOOT the driver calls this itself after
+ * start-up.
+ *
+ * @param dev  Pointer to the LD2410 device.
+ * @return Number of write commands sent (0 when the sensor already had the
+ *         settings), or a negative errno.
+ */
+int ld2410_apply_dt_settings(const struct device *dev);
 
 /* OUT pin: hardware presence GPIO.
  *

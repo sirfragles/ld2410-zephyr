@@ -20,3 +20,49 @@ properties:
       Optional GPIO connected to the sensor OUT pin for hardware
       presence detection. When specified, the driver automatically
       configures this GPIO as an input during initialization.
+
+  max-moving-gate:
+    type: int
+    description: |
+      Farthest gate that detects a moving target, 2 to 8. Written to
+      the sensor when it differs from what the sensor has. Without this
+      property the sensor keeps its value. The same holds for the
+      properties below.
+
+  max-static-gate:
+    type: int
+    description: Farthest gate that detects a stationary target, 2 to 8.
+
+  no-one-duration:
+    type: int
+    description: |
+      Seconds without a target before the sensor reports that nobody
+      is present, 0 to 65535.
+
+  moving-sensitivity:
+    type: array
+    description: |
+      Sensitivity for moving targets, one value from 0 to 100 for each
+      of the 9 gates. A lower value is more sensitive.
+
+  static-sensitivity:
+    type: array
+    description: |
+      Sensitivity for stationary targets, one value from 0 to 100 for
+      each of the 9 gates. A lower value is more sensitive.
+
+  distance-resolution-cm:
+    type: int
+    enum:
+      - 20
+      - 75
+    description: |
+      Length of one gate in centimetres. A change restarts the sensor,
+      because it only takes effect after a restart.
+
+  engineering-mode:
+    type: boolean
+    description: |
+      Turn on engineering mode, in which reports carry the energy of
+      every gate. The sensor does not keep this over a restart, so it
+      is set on every start-up.

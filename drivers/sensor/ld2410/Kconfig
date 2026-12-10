@@ -104,6 +104,68 @@ config LD2410_ASYNC_THREAD_PRIORITY
 
 endif # LD2410_ASYNC
 
+config LD2410_DT_SETTINGS_AT_BOOT
+	bool "Apply the settings from the devicetree after start-up"
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),max-moving-gate)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),max-static-gate)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),no-one-duration)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),moving-sensitivity)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),static-sensitivity)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),distance-resolution-cm)
+	default y if $(dt_compat_any_has_prop,$(DT_COMPAT_HILINK_LD2410),engineering-mode)
+	select LD2410_ASYNC
+	help
+	  The driver reads the configuration of the sensor after start-up
+	  and writes the settings given in the devicetree that differ. This
+	  runs on the configuration work queue, so the system does not wait
+	  for it, and a sensor that does not answer is logged and does not
+	  stop the device from working. Without this option call
+	  ld2410_apply_dt_settings() yourself.
+
+config LD2410_DT_SETTINGS_DELAY_MS
+	int "Delay before the devicetree settings are applied (ms)"
+	default 1000
+	range 0 60000
+	help
+	  The sensor needs about a second after power-up, or after a
+	  restart, before it answers commands. The same delay is used
+	  before another attempt.
+
+choice LD2410_TRIGGER_MODE
+	prompt "OUT pin trigger"
+	default LD2410_TRIGGER_NONE
+	help
+	  How sensor_trigger_set() calls the handler when the OUT pin of the
+	  sensor changes. Needs "out-gpios" in the devicetree.
+
+config LD2410_TRIGGER_NONE
+	bool "No trigger"
+
+config LD2410_TRIGGER_GLOBAL_THREAD
+	bool "Handler on the system work queue"
+	depends on GPIO
+	select LD2410_TRIGGER
+
+config LD2410_TRIGGER_OWN_THREAD
+	bool "Handler on a thread of the driver"
+	depends on GPIO
+	select LD2410_TRIGGER
+
+endchoice
+
+config LD2410_TRIGGER
+	bool
+
+config LD2410_TRIGGER_THREAD_STACK_SIZE
+	int "Stack size of the trigger thread"
+	depends on LD2410_TRIGGER_OWN_THREAD
+	default 1024
+
+config LD2410_TRIGGER_THREAD_PRIORITY
+	int "Priority of the trigger thread"
+	depends on LD2410_TRIGGER_OWN_THREAD
+	default 10
+
 config LD2410_REPORT_TIMEOUT_MS
 	int "Report age limit (ms)"
 	default 2000

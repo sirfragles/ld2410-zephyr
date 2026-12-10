@@ -14,6 +14,9 @@
 #include <zephyr/drivers/sensor.h>
 #include <zephyr/drivers/uart.h>
 #include <zephyr/drivers/serial/uart_emul.h>
+#include <zephyr/drivers/gpio.h>
+#include <zephyr/sys/byteorder.h>
+#include <zephyr/drivers/gpio/gpio_emul.h>
 
 #include <ld2410/ld2410.h>
 
@@ -35,6 +38,28 @@ static int fake_restart_mode;  /* how "restart" is answered, see fake_restart() 
 static int cmds_seen;
 static uint8_t last_cmd[64];   /* the last complete command frame */
 static size_t last_cmd_len;
+static uint8_t last_write[64]; /* the last command that changes a setting */
+static uint16_t cmd_log[32];   /* command words in the order they arrived */
+static int cmd_log_n;
+
+/* What the fake sensor answers to "read parameters" and "get resolution" */
+static const uint8_t default_params[24] = {
+	0xAA, 0x08, 0x08, 0x08,
+	50, 50, 40, 30, 20, 15, 15, 15, 15,
+	0, 0, 40, 40, 30, 30, 20, 20, 20, 0x05, 0x00,
+};
+static uint8_t fake_params[24];
+static uint8_t fake_resolution;
+
+static bool cmd_logged(uint16_t cmd)
+{
+	for (int i = 0; i < cmd_log_n; i++) {
+		if (cmd_log[i] == cmd) {
+			return true;
+		}
+	}
+	return false;
+}
 
 static const uint8_t basic_frame[] = {
 	0xF4, 0xF3, 0xF2, 0xF1, 0x0D, 0x00, 0x02, 0xAA, 0x03, 0x4E, 0x00, 0x3C,
@@ -161,6 +186,12 @@ static void fake_on_tx(const struct device *dev, size_t size, void *user)
 
 	last_cmd_len = MIN(txlen, sizeof(last_cmd));
 	memcpy(last_cmd, txbuf, last_cmd_len);
+	if (cmd == 0x0060 || cmd == 0x0064 || cmd == 0x00AA) {
+		memcpy(last_write, txbuf, last_cmd_len);
+	}
+	if (cmd_log_n < ARRAY_SIZE(cmd_log)) {
+		cmd_log[cmd_log_n++] = cmd;
+	}
 	txlen = 0;
 	cmds_seen++;
 	if (fake_silent) {
@@ -181,9 +212,7 @@ static void fake_on_tx(const struct device *dev, size_t size, void *user)
 		fake_ack(cmd, (const uint8_t[]){0x01, 0x00, 0x40, 0x00}, 4);
 		break;
 	case 0x0061:
-		fake_ack(cmd, (const uint8_t[]){0xAA, 0x08, 0x08, 0x08,
-			 50, 50, 40, 30, 20, 15, 15, 15, 15,
-			 0, 0, 40, 40, 30, 30, 20, 20, 20, 0x05, 0x00}, 24);
+		fake_ack(cmd, fake_params, sizeof(fake_params));
 		break;
 	case 0x00A0:
 		fake_ack(cmd, (const uint8_t[]){0x00, 0x01, 0x07, 0x01, 0x16, 0x15, 0x09, 0x22}, 8);
@@ -192,7 +221,7 @@ static void fake_on_tx(const struct device *dev, size_t size, void *user)
 		fake_ack(cmd, (const uint8_t[]){0x8F, 0x27, 0x2E, 0xB8, 0x0F, 0x65}, 6);
 		break;
 	case 0x00AB:
-		fake_ack(cmd, (const uint8_t[]){0x01, 0x00}, 2);
+		fake_ack(cmd, (const uint8_t[]){fake_resolution, 0x00}, 2);
 		break;
 	case 0x00AE:
 		fake_ack(cmd, (const uint8_t[]){0x01, 0x80, 0x01, 0x00}, 4);
@@ -225,6 +254,10 @@ static void before(void *fixture)
 	fake_ignore = 0;
 	fake_stale_ack = false;
 	fake_end_mode = END_NORMAL;
+	memcpy(fake_params, default_params, sizeof(fake_params));
+	fake_resolution = 0x01;
+	cmd_log_n = 0;
+	memset(last_write, 0, sizeof(last_write));
 	fake_restart_mode = RESTART_NORMAL;
 	(void)k_work_cancel_delayable(&fake_boot);
 	txlen = 0;
@@ -492,6 +525,246 @@ ZTEST(ld2410_driver, test_session_rules)
 static int restart_fn(const struct device *dev, void *user)
 {
 	return ld2410_restart(dev);
+}
+
+/* ---- sensor attributes -------------------------------------------------- */
+
+static int attr_get(enum sensor_attribute attr)
+{
+	struct sensor_value v = {.val1 = -1, .val2 = -1};
+
+	zassert_ok(sensor_attr_get(sensor, SENSOR_CHAN_ALL, attr, &v));
+	zassert_equal(v.val2, 0);
+	return v.val1;
+}
+
+static int attr_set(enum sensor_attribute attr, int value)
+{
+	struct sensor_value v = {.val1 = value};
+
+	return sensor_attr_set(sensor, SENSOR_CHAN_ALL, attr, &v);
+}
+
+ZTEST(ld2410_driver, test_attr_get)
+{
+	zassert_equal(attr_get((enum sensor_attribute)LD2410_ATTR_MAX_MOVING_GATE), 8);
+	zassert_equal(cmds_seen, 3, "enable, read, end");
+	zassert_equal(attr_get((enum sensor_attribute)LD2410_ATTR_MAX_STATIC_GATE), 8);
+	zassert_equal(attr_get((enum sensor_attribute)LD2410_ATTR_NO_ONE_DURATION), 5);
+	zassert_equal(attr_get(LD2410_ATTR_MOVING_SENSITIVITY(0)), 50);
+	zassert_equal(attr_get(LD2410_ATTR_MOVING_SENSITIVITY(8)), 15);
+	zassert_equal(attr_get(LD2410_ATTR_STATIC_SENSITIVITY(3)), 40);
+	zassert_equal(attr_get(LD2410_ATTR_STATIC_SENSITIVITY(8)), 20);
+	zassert_equal(attr_get((enum sensor_attribute)LD2410_ATTR_DISTANCE_RESOLUTION), 20);
+	fake_resolution = 0;
+	zassert_equal(attr_get((enum sensor_attribute)LD2410_ATTR_DISTANCE_RESOLUTION), 75);
+}
+
+/* One field changes; the fields sent with it keep what the sensor has. */
+ZTEST(ld2410_driver, test_attr_set)
+{
+	zassert_ok(attr_set((enum sensor_attribute)LD2410_ATTR_MAX_MOVING_GATE, 6));
+	zassert_equal(cmds_seen, 4, "enable, read, write, end");
+	zassert_equal(sys_get_le16(&last_write[6]), 0x0060);
+	zassert_equal(sys_get_le32(&last_write[10]), 6);
+	zassert_equal(sys_get_le32(&last_write[16]), 8);
+	zassert_equal(sys_get_le32(&last_write[22]), 5);
+
+	zassert_ok(attr_set((enum sensor_attribute)LD2410_ATTR_MAX_STATIC_GATE, 3));
+	zassert_equal(sys_get_le32(&last_write[10]), 8);
+	zassert_equal(sys_get_le32(&last_write[16]), 3);
+
+	zassert_ok(attr_set((enum sensor_attribute)LD2410_ATTR_NO_ONE_DURATION, 600));
+	zassert_equal(sys_get_le32(&last_write[10]), 8);
+	zassert_equal(sys_get_le32(&last_write[16]), 8);
+	zassert_equal(sys_get_le32(&last_write[22]), 600);
+
+	zassert_ok(attr_set(LD2410_ATTR_MOVING_SENSITIVITY(4), 77));
+	zassert_equal(sys_get_le16(&last_write[6]), 0x0064);
+	zassert_equal(sys_get_le32(&last_write[10]), 4, "gate");
+	zassert_equal(sys_get_le32(&last_write[16]), 77, "moving");
+	zassert_equal(sys_get_le32(&last_write[22]), 30, "static stays");
+
+	zassert_ok(attr_set(LD2410_ATTR_STATIC_SENSITIVITY(4), 11));
+	zassert_equal(sys_get_le32(&last_write[10]), 4, "gate");
+	zassert_equal(sys_get_le32(&last_write[16]), 20, "moving stays");
+	zassert_equal(sys_get_le32(&last_write[22]), 11, "static");
+
+	zassert_ok(attr_set((enum sensor_attribute)LD2410_ATTR_DISTANCE_RESOLUTION, 75));
+	zassert_equal(sys_get_le16(&last_write[6]), 0x00AA);
+	zassert_equal(sys_get_le16(&last_write[8]), 0x0000);
+	zassert_ok(attr_set((enum sensor_attribute)LD2410_ATTR_DISTANCE_RESOLUTION, 20));
+	zassert_equal(sys_get_le16(&last_write[8]), 0x0001);
+
+	cmd_log_n = 0;
+	zassert_ok(attr_set((enum sensor_attribute)LD2410_ATTR_ENGINEERING_MODE, 1));
+	zassert_true(cmd_logged(0x0062));
+	zassert_ok(attr_set((enum sensor_attribute)LD2410_ATTR_ENGINEERING_MODE, 0));
+	zassert_true(cmd_logged(0x0063));
+}
+
+ZTEST(ld2410_driver, test_attr_refused_without_a_command)
+{
+	struct sensor_value v = {.val1 = 5};
+
+	zassert_equal(sensor_attr_set(sensor, SENSOR_CHAN_PROX,
+				      (enum sensor_attribute)LD2410_ATTR_MAX_MOVING_GATE, &v),
+		      -ENOTSUP, "only SENSOR_CHAN_ALL");
+	zassert_equal(sensor_attr_get(sensor, SENSOR_CHAN_PROX,
+				      (enum sensor_attribute)LD2410_ATTR_ENGINEERING_MODE, &v),
+		      -ENOTSUP);
+	zassert_equal(attr_set(SENSOR_ATTR_SAMPLING_FREQUENCY, 10), -ENOTSUP);
+	zassert_equal(attr_set(LD2410_ATTR_STATIC_SENSITIVITY(9), 10), -ENOTSUP);
+	zassert_equal(attr_set((enum sensor_attribute)LD2410_ATTR_MAX_MOVING_GATE, 9), -EINVAL);
+	zassert_equal(attr_set((enum sensor_attribute)LD2410_ATTR_MAX_STATIC_GATE, 1), -EINVAL);
+	zassert_equal(attr_set((enum sensor_attribute)LD2410_ATTR_NO_ONE_DURATION, 65536),
+		      -EINVAL);
+	zassert_equal(attr_set(LD2410_ATTR_MOVING_SENSITIVITY(0), 101), -EINVAL);
+	zassert_equal(attr_set(LD2410_ATTR_STATIC_SENSITIVITY(0), -1), -EINVAL);
+	zassert_equal(attr_set((enum sensor_attribute)LD2410_ATTR_DISTANCE_RESOLUTION, 50),
+		      -EINVAL);
+	zassert_equal(attr_set((enum sensor_attribute)LD2410_ATTR_ENGINEERING_MODE, 2), -EINVAL);
+	zassert_equal(cmds_seen, 0);
+}
+
+/* Inside a session of the calling thread the attribute uses that session. */
+ZTEST(ld2410_driver, test_attr_inside_a_session)
+{
+	zassert_ok(ld2410_config_enable(sensor));
+	zassert_equal(attr_get((enum sensor_attribute)LD2410_ATTR_NO_ONE_DURATION), 5);
+	zassert_equal(cmds_seen, 2, "enable and read, no second enable, no end");
+	zassert_ok(attr_set(LD2410_ATTR_MOVING_SENSITIVITY(2), 33));
+	zassert_ok(ld2410_config_end(sensor));
+	zassert_equal(cmds_seen, 5);
+}
+
+ZTEST(ld2410_driver, test_attr_engineering_mode_from_reports)
+{
+	struct sensor_value v;
+
+	k_msleep(CONFIG_LD2410_REPORT_TIMEOUT_MS + 50);
+	zassert_equal(sensor_attr_get(sensor, SENSOR_CHAN_ALL,
+				      (enum sensor_attribute)LD2410_ATTR_ENGINEERING_MODE, &v),
+		      -ENODATA, "no report, no answer");
+
+	uart_emul_put_rx_data(uart, eng_frame, sizeof(eng_frame));
+	k_msleep(20);
+	zassert_equal(attr_get((enum sensor_attribute)LD2410_ATTR_ENGINEERING_MODE), 1);
+	uart_emul_put_rx_data(uart, basic_frame, sizeof(basic_frame));
+	k_msleep(20);
+	zassert_equal(attr_get((enum sensor_attribute)LD2410_ATTR_ENGINEERING_MODE), 0);
+	zassert_equal(cmds_seen, 0);
+}
+
+/* ---- settings from the devicetree --------------------------------------- */
+
+ZTEST(ld2410_driver, test_dt_settings_nothing_to_write)
+{
+	zassert_equal(ld2410_apply_dt_settings(sensor), 0);
+	zassert_false(cmd_logged(0x0060));
+	zassert_false(cmd_logged(0x0064));
+	zassert_false(cmd_logged(0x00AA));
+	zassert_false(cmd_logged(0x00A3), "no restart");
+	zassert_false(cmd_logged(0x0062), "engineering-mode is not in the devicetree");
+}
+
+ZTEST(ld2410_driver, test_dt_settings_one_gate_differs)
+{
+	fake_params[4 + 3] = 99; /* moving sensitivity of gate 3 */
+	zassert_equal(ld2410_apply_dt_settings(sensor), 1);
+	zassert_false(cmd_logged(0x0060));
+	zassert_equal(sys_get_le16(&last_write[6]), 0x0064);
+	zassert_equal(sys_get_le32(&last_write[10]), 3, "gate");
+	zassert_equal(sys_get_le32(&last_write[16]), 30, "moving from the devicetree");
+	zassert_equal(sys_get_le32(&last_write[22]), 40, "static");
+}
+
+ZTEST(ld2410_driver, test_dt_settings_gates_and_duration_differ)
+{
+	fake_params[2] = 6;      /* max moving gate */
+	fake_params[22] = 0x1E;  /* unoccupied after 30 s */
+	fake_params[13 + 8] = 7; /* static sensitivity of gate 8 */
+	zassert_equal(ld2410_apply_dt_settings(sensor), 2);
+	zassert_true(cmd_logged(0x0060));
+	zassert_true(cmd_logged(0x0064));
+}
+
+/* A new resolution is written and the sensor restarted, then the rest follows. */
+ZTEST(ld2410_driver, test_dt_settings_resolution_differs)
+{
+	fake_resolution = 0;
+	zassert_equal(ld2410_apply_dt_settings(sensor), 1);
+	zassert_equal(sys_get_le16(&last_write[6]), 0x00AA);
+	zassert_equal(sys_get_le16(&last_write[8]), 0x0001, "20 cm");
+	zassert_true(cmd_logged(0x00A3), "restart");
+	zassert_true(cmd_logged(0x0061), "the other settings are still checked");
+}
+
+ZTEST(ld2410_driver, test_dt_settings_sensor_does_not_answer)
+{
+	fake_silent = true;
+	zassert_equal(ld2410_apply_dt_settings(sensor), -ETIMEDOUT);
+	fake_silent = false;
+	/* the driver is not left locked or in a session */
+	zassert_ok(ld2410_config_enable(sensor));
+	zassert_ok(ld2410_config_end(sensor));
+}
+
+/* ---- OUT pin trigger ----------------------------------------------------- */
+
+static const struct device *const sensor_out = DEVICE_DT_GET(DT_NODELABEL(ld2410_out));
+static const struct gpio_dt_spec out_pin = GPIO_DT_SPEC_GET(DT_NODELABEL(ld2410_out), out_gpios);
+static K_SEM_DEFINE(trig_sem, 0, 10);
+static k_tid_t trig_thread;
+static const struct sensor_trigger *trig_seen;
+static const struct device *trig_dev;
+
+static void on_trigger(const struct device *dev, const struct sensor_trigger *trig)
+{
+	trig_dev = dev;
+	trig_seen = trig;
+	trig_thread = k_current_get();
+	k_sem_give(&trig_sem);
+}
+
+ZTEST(ld2410_driver, test_trigger_on_the_out_pin)
+{
+	static const struct sensor_trigger trig = {
+		.type = SENSOR_TRIG_NEAR_FAR,
+		.chan = SENSOR_CHAN_PROX,
+	};
+	static const struct sensor_trigger other = {
+		.type = SENSOR_TRIG_DATA_READY,
+		.chan = SENSOR_CHAN_PROX,
+	};
+
+	zassert_true(device_is_ready(sensor_out));
+	zassert_ok(gpio_emul_input_set(out_pin.port, out_pin.pin, 0));
+	k_sem_reset(&trig_sem);
+
+	zassert_equal(sensor_trigger_set(sensor, &trig, on_trigger), -ENOTSUP,
+		      "this sensor has no out-gpios");
+	zassert_equal(sensor_trigger_set(sensor_out, &other, on_trigger), -ENOTSUP);
+	zassert_ok(sensor_trigger_set(sensor_out, &trig, on_trigger));
+
+	/* presence begins */
+	zassert_ok(gpio_emul_input_set(out_pin.port, out_pin.pin, 1));
+	zassert_ok(k_sem_take(&trig_sem, K_MSEC(100)));
+	zassert_equal(trig_dev, sensor_out);
+	zassert_equal(trig_seen, &trig);
+	zassert_not_equal(trig_thread, k_current_get(), "the handler runs on a thread");
+	zassert_equal(ld2410_out_pin_read(sensor_out), 1);
+
+	/* presence ends */
+	zassert_ok(gpio_emul_input_set(out_pin.port, out_pin.pin, 0));
+	zassert_ok(k_sem_take(&trig_sem, K_MSEC(100)));
+	zassert_equal(k_sem_take(&trig_sem, K_MSEC(50)), -EAGAIN, "once per edge");
+
+	/* switched off */
+	zassert_ok(sensor_trigger_set(sensor_out, &trig, NULL));
+	zassert_ok(gpio_emul_input_set(out_pin.port, out_pin.pin, 1));
+	zassert_equal(k_sem_take(&trig_sem, K_MSEC(50)), -EAGAIN);
+	zassert_ok(gpio_emul_input_set(out_pin.port, out_pin.pin, 0));
 }
 
 /* The command goes out through the UART interrupt: whole and in order. */

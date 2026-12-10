@@ -7,6 +7,18 @@ for XIAO board (LD2410B, firmware V2.44.25070917).
 
 ### Added
 
+- Sensor attributes: `sensor_attr_set()` and `sensor_attr_get()` with the
+  `LD2410_ATTR_*` attributes for the maximum gates, the unoccupied
+  duration, the sensitivity of each gate, the distance resolution and
+  engineering mode. A write changes one value and keeps the others.
+- Sensor trigger: `sensor_trigger_set()` with `SENSOR_TRIG_NEAR_FAR` calls a
+  handler in thread context on both edges of the OUT pin
+  (`CONFIG_LD2410_TRIGGER_GLOBAL_THREAD` or `CONFIG_LD2410_TRIGGER_OWN_THREAD`).
+- Settings in the devicetree (`max-moving-gate`, `max-static-gate`,
+  `no-one-duration`, `moving-sensitivity`, `static-sensitivity`,
+  `distance-resolution-cm`, `engineering-mode`). The driver applies them
+  after start-up without blocking it and writes only what differs from the
+  sensor (`CONFIG_LD2410_DT_SETTINGS_AT_BOOT`, `ld2410_apply_dt_settings()`).
 - `ld2410_configure_async()` (`CONFIG_LD2410_ASYNC`): runs a configuration
   sequence on a work queue of the driver and reports the result through a
   callback, for callers that must not block.
